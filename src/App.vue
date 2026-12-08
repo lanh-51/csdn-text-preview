@@ -1,0 +1,408 @@
+<script setup>
+import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { getArticle, getComments, getHeadlines } from './api.js'
+
+const headlines = ref([])
+const sourceInfo = ref(null)
+const listLoading = ref(false)
+const listError = ref('')
+const query = ref('')
+const activeId = ref('')
+const dataMode = ref('home')
+
+const article = ref(null)
+const articleLoading = ref(false)
+const articleError = ref('')
+const comments = ref(null)
+const commentsLoading = ref(false)
+const commentsError = ref('')
+const commentPage = ref(1)
+const commentSize = 20
+
+let articleRequest = 0
+let commentsRequest = 0
+let refreshTimer = null
+
+const filteredHeadlines = computed(() => {
+  const keyword = query.value.trim().toLowerCase()
+  if (!keyword) return headlines.value
+  return headlines.value.filter((item) =>
+    `${item.title} ${item.author}`.toLowerCase().includes(keyword),
+  )
+})
+
+const activeHeadline = computed(
+  () => headlines.value.find((item) => item.id === activeId.value) || null,
+)
+
+const sourceLabel = computed(() => {
+  const source = sourceInfo.value?.source
+  if (source === 'home-live') return '首页实时'
+  if (source === 'home-snapshot') return '首页快照'
+  if (source === 'live') return '热榜实时'
+  if (source === 'snapshot') return '热榜快照'
+  return '连接中'
+})
+
+const sourceClass = computed(() => {
+  const source = sourceInfo.value?.source || ''
+  if (source.startsWith('home')) return 'home'
+  if (source === 'live') return 'live'
+  if (source === 'snapshot') return 'snapshot'
+  return 'loading'
+})
+
+const periodText = computed(() => formatPeriod(sourceInfo.value?.period) || '最近更新')
+
+async function loadHeadlines(force = false) {
+  listLoading.value = true
+  listError.value = ''
+  try {
+    const payload = await getHeadlines(force, dataMode.value)
+    headlines.value = payload.items || []
+    sourceInfo.value = payload
+    if (!headlines.value.some((item) => item.id === activeId.value)) {
+      activeId.value = headlines.value[0]?.id || ''
+    }
+    if (activeId.value) await selectHeadline(activeHeadline.value || headlines.value[0])
+  } catch (error) {
+    listError.value = error.message || '加载头条失败'
+  } finally {
+    listLoading.value = false
+  }
+}
+
+async function switchMode(mode) {
+  if (mode === dataMode.value) return
+  dataMode.value = mode
+  activeId.value = ''
+  article.value = null
+  comments.value = null
+  await loadHeadlines()
+}
+
+async function selectHeadline(item) {
+  if (!item || item.id === activeId.value && article.value) return
+  activeId.value = item.id
+  comments.value = null
+  commentsError.value = ''
+  commentPage.value = 1
+  await Promise.all([loadArticle(), loadComments(1)])
+}
+
+async function loadArticle() {
+  const item = activeHeadline.value
+  if (!item) return
+  const current = ++articleRequest
+  articleLoading.value = true
+  articleError.value = ''
+  article.value = null
+  try {
+    if (!item.url) throw new Error('该首页头条没有可关联的 CSDN 原文链接')
+    const payload = await getArticle(item.url)
+    if (current === articleRequest) article.value = payload
+  } catch (error) {
+    if (current === articleRequest) articleError.value = error.message || '正文加载失败'
+  } finally {
+    if (current === articleRequest) articleLoading.value = false
+  }
+}
+
+async function loadComments(page = 1) {
+  const item = activeHeadline.value
+  if (!item) return
+  const current = ++commentsRequest
+  commentPage.value = page
+  commentsLoading.value = true
+  commentsError.value = ''
+  try {
+    const articleId = item.articleId || item.id
+    if (!/^\d+$/.test(articleId)) {
+      throw new Error('该首页头条没有可关联的 CSDN 文章 ID，暂不支持查看评论')
+    }
+    const payload = await getComments(articleId, page, commentSize)
+    if (current === commentsRequest) comments.value = payload
+  } catch (error) {
+    if (current === commentsRequest) commentsError.value = error.message || '评论加载失败'
+  } finally {
+    if (current === commentsRequest) commentsLoading.value = false
+  }
+}
+
+function changePage(page) {
+  if (page < 1 || page > (comments.value?.pageCount || 1)) return
+  loadComments(page)
+}
+
+function formatPeriod(value) {
+  const text = String(value || '').trim()
+  const match = text.match(/^(\d{4})-(\d{2})-(\d{2})(?:-(\d{2}))?$/)
+  if (!match) return text
+  const [, year, month, day, hour] = match
+  const date = `${year}年${Number(month)}月${Number(day)}日`
+  return hour ? `${date} ${hour}:00` : date
+}
+
+function formatViews(value) {
+  const text = String(value ?? '')
+  if (!text) return '—'
+  if (/w$/i.test(text)) return text
+  const number = Number(text)
+  return Number.isFinite(number) ? number.toLocaleString('zh-CN') : text
+}
+
+function initial(name) {
+  return Array.from(String(name || '').trim())[0]?.toUpperCase() || 'C'
+}
+
+function avatarStyle(name) {
+  let hash = 0
+  for (const char of String(name || '')) {
+    hash = (hash * 31 + char.charCodeAt(0)) >>> 0
+  }
+  return { '--avatar-hue': String(hash % 360) }
+}
+
+function autoRefresh() {
+  if (document.hidden || listLoading.value) return
+  loadHeadlines()
+}
+
+function handleVisibilityChange() {
+  if (!document.hidden) autoRefresh()
+}
+
+onMounted(() => {
+  loadHeadlines()
+  refreshTimer = window.setInterval(autoRefresh, 60 * 1000)
+  document.addEventListener('visibilitychange', handleVisibilityChange)
+})
+
+onUnmounted(() => {
+  window.clearInterval(refreshTimer)
+  document.removeEventListener('visibilitychange', handleVisibilityChange)
+})
+</script>
+
+<template>
+  <div class="app-shell">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark">C</div>
+        <div class="brand-text">
+          <h1>CSDN 文字头条</h1>
+          <p>www.csdn.net · 仅文字预览 · 不加载图片</p>
+        </div>
+      </div>
+      <div class="top-actions">
+        <div class="mode-switch" role="group" aria-label="数据源">
+          <button
+            type="button"
+            :class="{ active: dataMode === 'home' }"
+            @click="switchMode('home')"
+          >
+            首页头条
+          </button>
+          <button
+            type="button"
+            :class="{ active: dataMode === 'hot' }"
+            @click="switchMode('hot')"
+          >
+            热榜
+          </button>
+        </div>
+        <span class="source-badge" :class="sourceClass">
+          {{ sourceLabel }}
+        </span>
+        <button
+          class="refresh-button"
+          type="button"
+          title="每分钟自动刷新，点击立即刷新"
+          :disabled="listLoading"
+          @click="loadHeadlines(true)"
+        >
+          <span class="refresh-glyph">↻</span>
+          {{ listLoading ? '加载中' : '刷新头条' }}
+        </button>
+      </div>
+    </header>
+
+    <div v-if="sourceInfo?.notice" class="notice-bar">{{ sourceInfo.notice }}</div>
+    <div v-if="listError" class="error-bar">
+      {{ listError }}
+      <button type="button" @click="loadHeadlines(true)">重试</button>
+    </div>
+
+    <main class="workspace">
+      <section class="panel list-panel">
+        <div class="panel-head">
+          <div>
+            <h2>资讯头条</h2>
+            <p>{{ periodText }} · 共 {{ headlines.length }} 条</p>
+          </div>
+        </div>
+
+        <label class="search-box">
+          <span class="search-glyph">⌕</span>
+          <input v-model="query" type="search" placeholder="搜索标题或作者" />
+          <button v-if="query" type="button" aria-label="清空搜索" @click="query = ''">×</button>
+        </label>
+
+        <div v-if="listLoading && !headlines.length" class="skeleton-list">
+          <div v-for="index in 8" :key="index" class="skeleton-item">
+            <span class="skeleton-rank"></span>
+            <span class="skeleton-line long"></span>
+            <span class="skeleton-line short"></span>
+          </div>
+        </div>
+
+        <ul v-else class="headline-list">
+          <li
+            v-for="(item, index) in filteredHeadlines"
+            :key="item.id"
+            class="headline-item"
+            :class="{ active: item.id === activeId }"
+          >
+            <button
+              class="headline-button"
+              type="button"
+              :aria-pressed="item.id === activeId"
+              @click="selectHeadline(item)"
+            >
+              <span class="rank" :class="{ top: index < 3 }">{{ String(index + 1).padStart(2, '0') }}</span>
+              <span class="headline-body">
+                <span class="headline-title" :title="item.title">{{ item.title }}</span>
+                <span class="headline-meta">
+                  <span class="author-dot" :style="avatarStyle(item.author)">{{ initial(item.author) }}</span>
+                  <span class="author-name">{{ item.author }}</span>
+                  <template v-if="item.heat">
+                    <span class="dot">·</span>
+                    <span>热度 {{ item.heat }}</span>
+                  </template>
+                  <template v-else>
+                    <span class="dot">·</span>
+                    <span>{{ item.column || '首页头条' }}</span>
+                  </template>
+                </span>
+                <span class="headline-stats">
+                  <template v-if="item.heat">
+                    评论 {{ item.comments || 0 }} · 浏览 {{ formatViews(item.views) }} · 赞 {{ item.likes || 0 }}
+                  </template>
+                  <template v-else>来自 www.csdn.net 首页</template>
+                </span>
+              </span>
+            </button>
+          </li>
+        </ul>
+
+        <p v-if="!listLoading && !filteredHeadlines.length" class="empty-inline">没有匹配的头条</p>
+      </section>
+
+      <section class="panel detail-panel">
+        <template v-if="activeHeadline">
+          <div class="detail-head">
+            <div class="detail-meta">
+              <span class="author-dot large" :style="avatarStyle(activeHeadline.author)">
+                {{ initial(activeHeadline.author) }}
+              </span>
+              <span>{{ activeHeadline.author }}</span>
+              <template v-if="activeHeadline.heat">
+                <span class="dot">·</span>
+                <span>热度 {{ activeHeadline.heat }}</span>
+              </template>
+              <span class="dot">·</span>
+              <a
+                v-if="activeHeadline.url"
+                :href="activeHeadline.url"
+                target="_blank"
+                rel="noopener noreferrer"
+              >
+                查看原文 ↗
+              </a>
+              <span v-else>首页条目 · 未提供原文链接</span>
+            </div>
+
+          </div>
+
+          <div class="detail-body">
+            <div class="content-area article-area">
+              <div v-if="articleLoading" class="skeleton-article">
+                <span v-for="index in 10" :key="index" class="skeleton-line"></span>
+              </div>
+              <div v-else-if="articleError" class="empty-state">
+                <strong>正文暂时无法读取</strong>
+                <p>{{ articleError }}</p>
+                <button type="button" @click="loadArticle">重试</button>
+              </div>
+              <article v-else-if="article" class="article-text">
+                <div class="article-subhead">
+                  <span>{{ article.date || '时间未知' }}</span>
+                  <span v-if="article.read">{{ article.read }}</span>
+                  <span v-if="article.notice" class="snapshot-note">{{ article.notice }}</span>
+                </div>
+                <p v-for="(paragraph, index) in article.paragraphs" :key="index">{{ paragraph }}</p>
+                <div class="end-mark">正文预览结束 · 已过滤全部图片</div>
+              </article>
+              <div v-else class="empty-state">正在准备正文…</div>
+            </div>
+
+            <aside class="content-area comments-area">
+              <div class="comments-toolbar">
+                <span>共 {{ comments?.total || 0 }} 条评论</span>
+                <span v-if="comments?.notice" class="snapshot-note">{{ comments.notice }}</span>
+                <button v-if="comments" type="button" @click="loadComments(commentPage)">重新加载</button>
+              </div>
+
+              <div v-if="commentsLoading" class="skeleton-article">
+                <span v-for="index in 6" :key="index" class="skeleton-line"></span>
+              </div>
+              <div v-else-if="commentsError" class="empty-state">
+                <strong>评论暂时无法读取</strong>
+                <p>{{ commentsError }}</p>
+                <button type="button" @click="loadComments(commentPage)">重试</button>
+              </div>
+              <div v-else-if="comments && comments.list.length" class="comment-list">
+                <div v-for="comment in comments.list" :key="comment.id" class="comment-item">
+                  <div class="comment-avatar" :style="avatarStyle(comment.author)">
+                    {{ initial(comment.author) }}
+                  </div>
+                  <div class="comment-main">
+                    <div class="comment-head">
+                      <strong>{{ comment.author }}</strong>
+                      <span>{{ comment.time }}</span>
+                      <span v-if="comment.region">{{ comment.region }}</span>
+                    </div>
+                    <p class="comment-text">{{ comment.content }}</p>
+                    <div v-if="comment.likes" class="comment-likes">赞 {{ comment.likes }}</div>
+                    <div v-if="comment.replies.length" class="reply-list">
+                      <div v-for="reply in comment.replies" :key="reply.id" class="reply-item">
+                        <strong>{{ reply.author }}</strong><template v-if="reply.replyTo"> 回复 <span class="reply-to">@{{ reply.replyTo }}</span></template><span v-if="reply.time" class="reply-time">· {{ reply.time }}</span>：{{ reply.content }}
+                      </div>
+                    </div>
+                  </div>
+                </div>
+                <div class="pagination">
+                  <button type="button" :disabled="commentPage <= 1" @click="changePage(commentPage - 1)">上一页</button>
+                  <span>{{ commentPage }} / {{ comments.pageCount || 1 }}</span>
+                  <button
+                    type="button"
+                    :disabled="commentPage >= (comments.pageCount || 1)"
+                    @click="changePage(commentPage + 1)"
+                  >
+                    下一页
+                  </button>
+                </div>
+              </div>
+              <div v-else class="empty-state">这条头条还没有评论</div>
+            </aside>
+          </div>
+        </template>
+
+        <div v-else class="empty-state detail-placeholder">
+          <strong>选择左侧头条</strong>
+          <p>正文与评论都会以纯文字方式显示。</p>
+        </div>
+      </section>
+    </main>
+  </div>
+</template>
