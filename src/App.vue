@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onMounted, onUnmounted, ref } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import { getArticle, getComments, getHeadlines } from './api.js'
 
 const headlines = ref([])
@@ -81,9 +81,17 @@ async function switchMode(mode) {
   await loadHeadlines()
 }
 
+function resetScroll() {
+  nextTick(() => {
+    window.scrollTo(0, 0)
+    document.querySelector('.comments-area')?.scrollTo(0, 0)
+  })
+}
+
 async function selectHeadline(item) {
   if (!item || item.id === activeId.value && article.value) return
   activeId.value = item.id
+  resetScroll()
   comments.value = null
   commentsError.value = ''
   commentPage.value = 1
@@ -149,6 +157,10 @@ function formatViews(value) {
   if (/w$/i.test(text)) return text
   const number = Number(text)
   return Number.isFinite(number) ? number.toLocaleString('zh-CN') : text
+}
+
+function paragraphText(item) {
+  return typeof item === 'string' ? item : item?.text || ''
 }
 
 function initial(name) {
@@ -340,7 +352,10 @@ onUnmounted(() => {
                   <span v-if="article.read">{{ article.read }}</span>
                   <span v-if="article.notice" class="snapshot-note">{{ article.notice }}</span>
                 </div>
-                <p v-for="(paragraph, index) in article.paragraphs" :key="index">{{ paragraph }}</p>
+                <template v-for="(paragraph, index) in article.paragraphs" :key="index">
+                  <h3 v-if="paragraph?.type === 'h'" class="article-subtitle">{{ paragraphText(paragraph) }}</h3>
+                  <p v-else>{{ paragraphText(paragraph) }}</p>
+                </template>
                 <div class="end-mark">正文预览结束 · 已过滤全部图片</div>
               </article>
               <div v-else class="empty-state">正在准备正文…</div>

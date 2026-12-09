@@ -277,14 +277,18 @@ function validateArticleUrl(rawUrl) {
 function capParagraphs(paragraphs, limit = 8000) {
   const result = []
   let total = 0
-  for (const paragraph of paragraphs) {
-    if (total + paragraph.length > limit) {
+  for (const item of paragraphs) {
+    const text = typeof item === 'string' ? item : item.text
+    if (total + text.length > limit) {
       const rest = limit - total
-      if (rest > 20) result.push(`${paragraph.slice(0, rest)}…`)
+      if (rest > 20) {
+        const clipped = `${text.slice(0, rest)}…`
+        result.push(typeof item === 'string' ? clipped : { ...item, text: clipped })
+      }
       break
     }
-    result.push(paragraph)
-    total += paragraph.length
+    result.push(item)
+    total += text.length
   }
   return result
 }
@@ -319,19 +323,52 @@ async function fetchArticle(rawUrl) {
     .find('script,style,noscript,img,picture,svg,iframe,video,audio,canvas,button,input')
     .remove()
 
-  const seen = new Set()
+  const hasQuickSection = root
+    .find('h1,h2,h3,h4,h5,h6')
+    .toArray()
+    .some((element) => /速览/.test(cleanText($(element).text())))
+  const quickTitles = new Set()
+  if (hasQuickSection) {
+    root.find('li').each((_, element) => {
+      const text = cleanText($(element).text())
+      if (text) quickTitles.add(text)
+    })
+  }
+
+  const seenParagraphs = new Set()
+  const emittedHeadings = new Set()
   const paragraphs = []
-  root.find('p,h1,h2,h3,h4,h5,h6,li,blockquote,pre').each((_, element) => {
+  let inQuickSection = false
+  root.find('p,h1,h2,h3,h4,h5,h6,blockquote,pre').each((_, element) => {
+    const tag = String(element.tagName || '').toLowerCase()
     const text = cleanText($(element).text())
-    if (text && !seen.has(text)) {
-      seen.add(text)
-      paragraphs.push(text)
+    if (!text) return
+
+    if (/^h[1-6]$/.test(tag)) {
+      inQuickSection = /速览/.test(text)
+      paragraphs.push({ type: 'h', text })
+      return
     }
+
+    if (inQuickSection && quickTitles.has(text)) {
+      paragraphs.push({ type: 'p', text })
+      return
+    }
+
+    if (quickTitles.has(text) && !emittedHeadings.has(text)) {
+      emittedHeadings.add(text)
+      paragraphs.push({ type: 'h', text })
+      return
+    }
+
+    if (seenParagraphs.has(text)) return
+    seenParagraphs.add(text)
+    paragraphs.push({ type: 'p', text })
   })
 
   if (paragraphs.length === 0) {
     const text = cleanText(root.text())
-    if (text) paragraphs.push(text)
+    if (text) paragraphs.push({ type: 'p', text })
   }
   if (paragraphs.length === 0) {
     throw new Error('未能从原文中提取文字内容')
