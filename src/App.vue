@@ -55,6 +55,7 @@ const sourceClass = computed(() => {
 const periodText = computed(() => formatPeriod(sourceInfo.value?.period) || '最近更新')
 
 async function loadHeadlines(force = false) {
+  if (force) resetHeadlineListScroll()
   listLoading.value = true
   listError.value = ''
   try {
@@ -75,6 +76,7 @@ async function loadHeadlines(force = false) {
 async function switchMode(mode) {
   if (mode === dataMode.value) return
   dataMode.value = mode
+  resetHeadlineListScroll()
   activeId.value = ''
   article.value = null
   comments.value = null
@@ -85,6 +87,12 @@ function resetScroll() {
   nextTick(() => {
     window.scrollTo(0, 0)
     document.querySelector('.comments-area')?.scrollTo(0, 0)
+  })
+}
+
+function resetHeadlineListScroll() {
+  nextTick(() => {
+    document.querySelector('.headline-list')?.scrollTo(0, 0)
   })
 }
 
