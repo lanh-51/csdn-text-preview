@@ -1,6 +1,8 @@
 <script setup>
-import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import { getArticle, getComments, getHeadlines } from './api.js'
+
+const sourceOptions = ref([])
 
 const headlines = ref([])
 const sourceInfo = ref(null)
@@ -40,23 +42,57 @@ const activeHeadline = computed(
 )
 
 const sourceLabel = computed(() => {
-  const source = sourceInfo.value?.source
+  const source = sourceInfo.value?.source || ''
   if (source === 'home-live') return '首页实时'
   if (source === 'home-snapshot') return '首页快照'
   if (source === 'live') return '热榜实时'
   if (source === 'snapshot') return '热榜快照'
+  const option = sourceOptions.value.find((item) => item.mode === dataMode.value)
+  if (option && source.endsWith('-live')) return `${option.label}实时`
+  if (option && source.endsWith('-snapshot')) return `${option.label}快照`
   return '连接中'
 })
 
 const sourceClass = computed(() => {
   const source = sourceInfo.value?.source || ''
   if (source.startsWith('home')) return 'home'
-  if (source === 'live') return 'live'
-  if (source === 'snapshot') return 'snapshot'
+  if (source === 'live' || source.endsWith('-live')) return 'live'
+  if (source === 'snapshot' || source.endsWith('-snapshot')) return 'snapshot'
   return 'loading'
 })
 
 const periodText = computed(() => formatPeriod(sourceInfo.value?.period) || '最近更新')
+
+const noticeText = computed(() =>
+  [sourceInfo.value?.sourceNotice, sourceInfo.value?.notice].filter(Boolean).join(' '),
+)
+
+const sourceMenuOptions = computed(() => [
+  { mode: 'home', label: '首页头条' },
+  { mode: 'hot', label: '热榜' },
+  ...sourceOptions.value,
+])
+
+const sourceTrack = ref(null)
+const canScrollLeft = ref(false)
+const canScrollRight = ref(false)
+
+function updateSourceScrollState() {
+  const track = sourceTrack.value
+  if (!track) return
+  canScrollLeft.value = track.scrollLeft > 1
+  canScrollRight.value = track.scrollLeft + track.clientWidth < track.scrollWidth - 1
+}
+
+function scrollSources(direction) {
+  const track = sourceTrack.value
+  if (!track) return
+  const item = track.querySelector('.source-item')
+  const step = item ? item.offsetWidth + 4 : track.clientWidth
+  track.scrollBy({ left: direction * step, behavior: 'smooth' })
+}
+
+watch(sourceMenuOptions, () => nextTick(updateSourceScrollState))
 
 async function loadHeadlines(force = false) {
   if (force) {
@@ -67,6 +103,16 @@ async function loadHeadlines(force = false) {
   listError.value = ''
   try {
     const payload = await getHeadlines(force, dataMode.value)
+    const nextSources = Array.isArray(payload.sources) ? payload.sources : []
+    if (nextSources.length || !sourceOptions.value.length) sourceOptions.value = nextSources
+    if (
+      dataMode.value !== 'home' &&
+      dataMode.value !== 'hot' &&
+      nextSources.length &&
+      !nextSources.some((item) => item.mode === dataMode.value)
+    ) {
+      dataMode.value = 'home'
+    }
     headlines.value = payload.items || []
     sourceInfo.value = payload
     if (!headlines.value.some((item) => item.id === activeId.value)) {
@@ -216,11 +262,14 @@ onMounted(() => {
   lastAutoRefresh = Date.now()
   refreshTimer = window.setInterval(autoRefresh, AUTO_REFRESH_INTERVAL)
   document.addEventListener('visibilitychange', handleVisibilityChange)
+  window.addEventListener('resize', updateSourceScrollState)
+  nextTick(updateSourceScrollState)
 })
 
 onUnmounted(() => {
   window.clearInterval(refreshTimer)
   document.removeEventListener('visibilitychange', handleVisibilityChange)
+  window.removeEventListener('resize', updateSourceScrollState)
 })
 </script>
 
@@ -235,20 +284,41 @@ onUnmounted(() => {
         </div>
       </div>
       <div class="top-actions">
-        <div class="mode-switch" role="group" aria-label="数据源">
+        <div class="source-nav" role="group" aria-label="榜单切换">
           <button
+            class="source-arrow left"
             type="button"
-            :class="{ active: dataMode === 'home' }"
-            @click="switchMode('home')"
+            aria-label="向左滑动榜单"
+            :disabled="!canScrollLeft"
+            @click="scrollSources(-1)"
           >
-            首页头条
+            ‹
           </button>
-          <button
-            type="button"
-            :class="{ active: dataMode === 'hot' }"
-            @click="switchMode('hot')"
+          <div
+            ref="sourceTrack"
+            class="source-track"
+            @scroll="updateSourceScrollState"
           >
-            热榜
+            <button
+              v-for="option in sourceMenuOptions"
+              :key="option.mode"
+              class="source-item"
+              :class="{ active: dataMode === option.mode }"
+              type="button"
+              :aria-pressed="dataMode === option.mode"
+              @click="switchMode(option.mode)"
+            >
+              {{ option.label }}
+            </button>
+          </div>
+          <button
+            class="source-arrow right"
+            type="button"
+            aria-label="向右滑动榜单"
+            :disabled="!canScrollRight"
+            @click="scrollSources(1)"
+          >
+            ›
           </button>
         </div>
         <span class="source-badge" :class="sourceClass">
@@ -267,7 +337,7 @@ onUnmounted(() => {
       </div>
     </header>
 
-    <div v-if="sourceInfo?.notice" class="notice-bar">{{ sourceInfo.notice }}</div>
+    <div v-if="noticeText" class="notice-bar">{{ noticeText }}</div>
     <div v-if="listError" class="error-bar">
       {{ listError }}
       <button type="button" @click="loadHeadlines(true)">重试</button>

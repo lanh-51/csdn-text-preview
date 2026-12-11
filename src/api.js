@@ -1,5 +1,10 @@
 async function request(path) {
-  const response = await fetch(path)
+  let response
+  try {
+    response = await fetch(path)
+  } catch {
+    throw new Error('网络请求失败，请确认本地服务正在运行后重试')
+  }
   const payload = await response.json().catch(() => null)
 
   if (!response.ok || payload?.error) {

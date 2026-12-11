@@ -24,27 +24,82 @@ const CACHE_TTL = TWELVE_HOURS
 const HOME_CACHE_TTL = TWELVE_HOURS
 const ARTICLE_CACHE_TTL = TWELVE_HOURS
 const COMMENT_CACHE_TTL = TWELVE_HOURS
+const SOURCE_CACHE_TTL = TWELVE_HOURS
+const CSDN_REQUEST_GAP = 1200
+const BASE_SOURCE_CONFIGS = {
+  home: { mode: 'home', label: '首页头条', kind: 'home' },
+  hot: { mode: 'hot', label: '热榜', kind: 'hot' },
+}
+const LEGACY_LABEL_ALIASES = { 资讯: 'news' }
+const BROWSER_UA =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36'
 const headlineCaches = new Map()
 const articleCache = new Map()
 const commentCache = new Map()
 let challengeCookie = ''
+let homeCookie = ''
+let lastCsdnRequestAt = 0
+let homePageHtml = ''
+let sourceState = { at: 0, items: [], notice: '', updatedAt: '' }
 
 function collectCookiePairs(...values) {
   const cookies = new Map()
   for (const value of values) {
     for (const item of String(value || '').split(';')) {
-      const pair = item.trim()
+      const pair = item.trim().replace(/^,+/, '').trim()
       const equals = pair.indexOf('=')
       if (equals < 1) continue
       const name = pair.slice(0, equals).trim()
       const data = pair.slice(equals + 1).trim()
-      if (!name || !data || /^(expires|domain|path|secure|httponly|max-age|samesite)$/i.test(name)) {
+      if (
+        !name ||
+        !data ||
+        /^(expires|domain|path|secure|httponly|max-age|samesite|waf_captcha_marker)$/i.test(name)
+      ) {
         continue
       }
       cookies.set(name, `${name}=${data}`)
     }
   }
   return [...cookies.values()].join('; ')
+}
+
+async function fetchHomePage(force = false) {
+  if (homePageHtml && !force) return homePageHtml
+  const headers = {
+    Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+    'User-Agent': BROWSER_UA,
+  }
+  const remember = (html, responseHeaders) => {
+    homePageHtml = String(html || '')
+    const values = responseHeaders?.['set-cookie'] || []
+    homeCookie = collectCookiePairs(...(Array.isArray(values) ? values : [values]))
+    return homePageHtml
+  }
+  try {
+    const response = await http.get(HOME_SOURCE_URL, { headers, validateStatus: () => true })
+    if (response.status === 200) return remember(response.data, response.headers)
+    if (response.status === 521) {
+      const cookie = solveChallenge(response.data, response.headers)
+      if (cookie) {
+        homeCookie = collectCookiePairs(homeCookie, cookie)
+        const retry = await http.get(HOME_SOURCE_URL, {
+          headers: { ...headers, Cookie: homeCookie },
+          validateStatus: () => true,
+        })
+        if (retry.status === 200) return remember(retry.data, retry.headers)
+      }
+    }
+  } catch {
+    // 首页不可达时保留上一次成功获取的内容
+  }
+  return homePageHtml
+}
+
+async function ensureHomeCookie(force = false) {
+  if (homeCookie && !force) return homeCookie
+  await fetchHomePage(force)
+  return homeCookie
 }
 
 function solveChallenge(html, headers) {
@@ -79,16 +134,29 @@ function solveChallenge(html, headers) {
   }
 }
 
+async function waitForCsdnRequestSlot() {
+  const remaining = CSDN_REQUEST_GAP - (Date.now() - lastCsdnRequestAt)
+  if (remaining > 0) await new Promise((resolve) => setTimeout(resolve, remaining))
+  lastCsdnRequestAt = Date.now()
+}
+
 async function getCsdnPage(url, options = {}, attempt = 0) {
+  await waitForCsdnRequestSlot()
   const headers = { ...(options.headers || {}) }
   if (challengeCookie) headers.Cookie = challengeCookie
-  const response = await http.get(url, { ...options, headers, validateStatus: () => true })
+  let response
+  try {
+    response = await http.get(url, { ...options, headers, validateStatus: () => true })
+  } catch (error) {
+    if (attempt < 4) return getCsdnPage(url, options, attempt + 1)
+    throw error
+  }
   if (response.status === 200) return response.data
-  if (response.status === 521 && attempt < 2) {
+  if (response.status === 521 && attempt < 4) {
     const captcha = /请进行安全验证|Security Verification/i.test(String(response.data))
     if (captcha) {
       challengeCookie = ''
-      if (headers.Cookie) return getCsdnPage(url, options, attempt + 1)
+      return getCsdnPage(url, options, attempt + 1)
     } else {
       const cookie = solveChallenge(response.data, response.headers)
       if (cookie) {
@@ -125,6 +193,89 @@ function cleanText(value) {
     .replace(/[ \t]+/g, ' ')
     .replace(/\n{3,}/g, '\n\n')
     .trim()
+}
+
+function parseHomeMenuSources(html) {
+  const match = String(html || '').match(
+    /window\.__INITIAL_STATE__\s*=\s*(\{[\s\S]*?\})\s*;\s*<\/script>/,
+  )
+  if (!match) throw new Error('首页初始数据未找到')
+
+  let state
+  try {
+    state = JSON.parse(match[1])
+  } catch {
+    throw new Error('首页初始数据解析失败')
+  }
+
+  const data = state?.pageData?.data || {}
+  const tabs = Array.isArray(data['www-nav-tab']) ? data['www-nav-tab'] : []
+  const channels = Array.isArray(data['www-list-channe']) ? data['www-list-channe'] : []
+  if (!tabs.length) throw new Error('首页菜单数据为空')
+
+  const menu = [...tabs]
+  menu.splice(2, 0, ...channels)
+  const options = []
+  const seen = new Set()
+  for (const item of menu) {
+    const label = cleanText(item?.title)
+    const description = String(item?.description ?? '').trim()
+    const url = String(item?.url || '').trim()
+    if (!label || url) continue
+
+    let config
+    if (/^\d+$/.test(description)) {
+      config = { kind: 'tag', mode: `tag-${description}`, channel: Number(description) }
+    } else {
+      const category = description.match(/^cate1=(.+)$/)
+      if (!category) continue
+      const cate1 = category[1].trim()
+      if (!cate1) continue
+      config = { kind: 'cate', mode: `cate-${cate1}`, cate1 }
+    }
+    if (seen.has(config.mode)) continue
+    seen.add(config.mode)
+
+    const aliases = [config.mode]
+    if (config.kind === 'cate') {
+      aliases.push(config.cate1, config.cate1.replace(/-/g, ''))
+    } else {
+      const ascii = label.toLowerCase().replace(/[^a-z0-9]/g, '')
+      if (ascii) aliases.push(ascii)
+      if (LEGACY_LABEL_ALIASES[label]) aliases.push(LEGACY_LABEL_ALIASES[label])
+    }
+    options.push({ ...config, label, aliases })
+  }
+  if (!options.length) throw new Error('首页可用菜单为空')
+  return options
+}
+
+async function getHomeSources(force = false) {
+  if (!force && sourceState.items.length && Date.now() - sourceState.at < SOURCE_CACHE_TTL) {
+    return sourceState
+  }
+  let items = sourceState.items
+  let notice = ''
+  try {
+    const html = await fetchHomePage(force)
+    items = parseHomeMenuSources(html)
+  } catch (error) {
+    notice = `首页菜单暂时无法解析（${error.message}），当前仅显示首页头条和热榜。`
+  }
+  sourceState = { at: Date.now(), items, notice, updatedAt: new Date().toISOString() }
+  return sourceState
+}
+
+function resolveSourceConfig(requested, items) {
+  const raw = String(requested || 'home')
+  if (BASE_SOURCE_CONFIGS[raw]) return BASE_SOURCE_CONFIGS[raw]
+  const key = raw.toLowerCase()
+  const match = items.find(
+    (item) =>
+      item.mode.toLowerCase() === key ||
+      item.aliases.some((alias) => alias.toLowerCase() === key),
+  )
+  return match || BASE_SOURCE_CONFIGS.home
 }
 
 function toDisplayNumber(value) {
@@ -165,6 +316,27 @@ function normalizeHomeHeadline(raw, index) {
     comments: toDisplayNumber(raw.commentCount ?? raw.comments ?? '0'),
     views: toDisplayNumber(raw.viewCount ?? raw.views),
     likes: toDisplayNumber(raw.diggCount ?? raw.likes),
+    period: rawPeriod.replace(' ', '-').slice(0, 13),
+  }
+}
+
+function normalizeSilkroadHeadline(raw, index) {
+  const url = String(raw.url || '')
+  const idFromUrl = (url.match(/\/article\/details\/(\d+)/) || [])[1]
+  const articleId = String(raw.product_id || idFromUrl || '')
+  const rawPeriod = String(raw.created_at || '')
+  return {
+    id: articleId,
+    articleId,
+    rank: index + 1,
+    title: cleanText(raw.title || '未命名文章'),
+    url,
+    author: cleanText(raw.nickname || raw.user_name || ''),
+    column: '',
+    heat: '',
+    comments: toDisplayNumber(raw.comments ?? '0'),
+    views: toDisplayNumber(raw.views),
+    likes: toDisplayNumber(raw.digg),
     period: rawPeriod.replace(' ', '-').slice(0, 13),
   }
 }
@@ -217,6 +389,73 @@ async function fetchLiveHeadlines() {
   }
 }
 
+function finalizeSelectorItems(list, normalizer, label) {
+  const seen = new Set()
+  const items = list.map(normalizer).filter((item) => {
+    if (!item.id || seen.has(item.id)) return false
+    seen.add(item.id)
+    return true
+  })
+  if (items.length === 0) throw new Error(`${label}数据为空`)
+  return items
+}
+
+async function fetchSelectorHeadlines(config, mode) {
+  const isTag = config.kind === 'tag'
+  // 官网的 OpenClaw/DeepSeek 展示小 id 精选列表；资讯/MCP 和分类菜单展示完整推荐流。
+  // 前两个频道偶尔先返回 id 为空的推荐占位列表，需重试到精选数据再展示。
+  const preferCurated = isTag && [3, 7].includes(Number(config.channel))
+  const componentId = isTag ? 'www-selected-article-tag' : 'silkroad-pre-home-list'
+  const params = isTag
+    ? { componentIds: componentId, channel: config.channel, page: 1 }
+    : { componentIds: componentId, cate1: config.cate1 }
+
+  const request = async (refreshCookie = false) => {
+    const cookie = await ensureHomeCookie(refreshCookie)
+    const headers = { Referer: 'https://www.csdn.net/', 'User-Agent': BROWSER_UA }
+    if (cookie) headers.Cookie = cookie
+    const response = await http.get('https://cms-api.csdn.net/v1/web_home/select_content', {
+      params,
+      headers,
+    })
+    const payload = parseJson(response.data)
+    const list = isTag
+      ? payload?.data?.[componentId]?.info?.list
+      : payload?.data?.[componentId]?.info
+    if (payload.code !== 200 || !Array.isArray(list)) {
+      throw new Error(isTag ? 'CSDN 栏目数据为空' : 'CSDN 分类数据为空')
+    }
+    return list
+  }
+
+  const isCuratedItem = (item) => {
+    const id = Number(item?.id)
+    return Number.isFinite(id) && id > 0 && id < 1000000
+  }
+  const hasCurated = (items) => items.some(isCuratedItem)
+  let list = await request()
+  if (preferCurated) {
+    for (let attempt = 0; attempt < 10 && !hasCurated(list); attempt += 1) {
+      list = await request()
+    }
+  }
+  if (list.length === 0) list = await request(true)
+  if (preferCurated && hasCurated(list)) list = list.filter(isCuratedItem)
+  const items = finalizeSelectorItems(
+    isTag ? list : list.map((item) => item?.extend || item),
+    isTag ? normalizeHomeHeadline : normalizeSilkroadHeadline,
+    isTag ? 'CSDN 栏目' : 'CSDN 分类',
+  )
+  return {
+    source: `${mode}-live`,
+    period: items[0].period,
+    sourceUrl: HOME_SOURCE_URL,
+    notice: '',
+    items,
+    updatedAt: new Date().toISOString(),
+  }
+}
+
 function getFallbackHeadlines() {
   return {
     source: 'snapshot',
@@ -239,23 +478,40 @@ function getHomeFallbackHeadlines(error) {
   }
 }
 
-async function getHeadlines(mode, force) {
-  const isHome = mode === 'home'
-  const key = isHome ? 'home' : 'hot'
-  const ttl = isHome ? HOME_CACHE_TTL : CACHE_TTL
+function attachSources(payload, sources) {
+  return {
+    ...payload,
+    sources: sources.items,
+    sourceNotice: sources.notice,
+    sourcesUpdatedAt: sources.updatedAt,
+  }
+}
+
+async function getHeadlines(requested, force) {
+  const sources = await getHomeSources(force)
+  const config = resolveSourceConfig(requested, sources.items)
+  const key = config.mode
+  const ttl = key === 'home' ? HOME_CACHE_TTL : CACHE_TTL
   const cached = headlineCaches.get(key)
   if (!force && cached && Date.now() - cached.at < ttl) {
-    return cached.payload
+    return attachSources(cached.payload, sources)
   }
 
   let payload
   try {
-    payload = isHome ? await fetchLiveHomeHeadlines() : await fetchLiveHeadlines()
+    if (config.kind === 'home') payload = await fetchLiveHomeHeadlines()
+    else if (config.kind === 'hot') payload = await fetchLiveHeadlines()
+    else payload = await fetchSelectorHeadlines(config, key)
   } catch (error) {
-    payload = isHome ? getHomeFallbackHeadlines(error) : getFallbackHeadlines()
+    payload =
+      config.kind === 'home'
+        ? getHomeFallbackHeadlines(error)
+        : config.kind === 'hot'
+          ? getFallbackHeadlines()
+          : getHomeFallbackHeadlines(error)
   }
   headlineCaches.set(key, { at: Date.now(), payload })
-  return payload
+  return attachSources(payload, sources)
 }
 
 function validateArticleUrl(rawUrl) {
@@ -492,8 +748,8 @@ export function createCsdnMiddleware() {
 
     try {
       if (pathname === '/api/headlines') {
-        const mode = url.searchParams.get('source') === 'hot' ? 'hot' : 'home'
-        sendJson(res, 200, await getHeadlines(mode, url.searchParams.get('force') === '1'))
+        const requested = url.searchParams.get('source') || 'home'
+        sendJson(res, 200, await getHeadlines(requested, url.searchParams.get('force') === '1'))
         return
       }
 

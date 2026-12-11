@@ -1,3 +1,3 @@
 {
-    "genie.editCode.defaultDiffViewMode": "side-by-side"
+    "genie.editCode.defaultDiffViewMode": "inline-review"
 }
