@@ -274,25 +274,6 @@ function validateArticleUrl(rawUrl) {
   return parsed.toString()
 }
 
-function capParagraphs(paragraphs, limit = 8000) {
-  const result = []
-  let total = 0
-  for (const item of paragraphs) {
-    const text = typeof item === 'string' ? item : item.text
-    if (total + text.length > limit) {
-      const rest = limit - total
-      if (rest > 20) {
-        const clipped = `${text.slice(0, rest)}…`
-        result.push(typeof item === 'string' ? clipped : { ...item, text: clipped })
-      }
-      break
-    }
-    result.push(item)
-    total += text.length
-  }
-  return result
-}
-
 function formatArticleDate(value) {
   const date = new Date(String(value || ''))
   if (Number.isNaN(date.getTime())) return ''
@@ -396,7 +377,7 @@ async function fetchArticle(rawUrl) {
     author,
     date: timeText,
     read: readText,
-    paragraphs: capParagraphs(paragraphs),
+    paragraphs,
     sourceUrl: articleUrl,
   }
 }
