@@ -5,6 +5,7 @@ import { getArticle, getComments, getHeadlines } from './api.js'
 const headlines = ref([])
 const sourceInfo = ref(null)
 const listLoading = ref(false)
+const manualRefreshing = ref(false)
 const listError = ref('')
 const query = ref('')
 const activeId = ref('')
@@ -19,9 +20,12 @@ const commentsError = ref('')
 const commentPage = ref(1)
 const commentSize = 20
 
+const AUTO_REFRESH_INTERVAL = 12 * 60 * 60 * 1000
+
 let articleRequest = 0
 let commentsRequest = 0
 let refreshTimer = null
+let lastAutoRefresh = 0
 
 const filteredHeadlines = computed(() => {
   const keyword = query.value.trim().toLowerCase()
@@ -55,7 +59,10 @@ const sourceClass = computed(() => {
 const periodText = computed(() => formatPeriod(sourceInfo.value?.period) || '最近更新')
 
 async function loadHeadlines(force = false) {
-  if (force) resetHeadlineListScroll()
+  if (force) {
+    lastAutoRefresh = Date.now()
+    resetHeadlineListScroll()
+  }
   listLoading.value = true
   listError.value = ''
   try {
@@ -70,6 +77,16 @@ async function loadHeadlines(force = false) {
     listError.value = error.message || '加载头条失败'
   } finally {
     listLoading.value = false
+  }
+}
+
+async function refreshManually() {
+  if (listLoading.value || manualRefreshing.value) return
+  manualRefreshing.value = true
+  try {
+    await loadHeadlines(true)
+  } finally {
+    manualRefreshing.value = false
   }
 }
 
@@ -185,6 +202,8 @@ function avatarStyle(name) {
 
 function autoRefresh() {
   if (document.hidden || listLoading.value) return
+  if (Date.now() - lastAutoRefresh < AUTO_REFRESH_INTERVAL) return
+  lastAutoRefresh = Date.now()
   loadHeadlines()
 }
 
@@ -194,7 +213,8 @@ function handleVisibilityChange() {
 
 onMounted(() => {
   loadHeadlines()
-  refreshTimer = window.setInterval(autoRefresh, 60 * 1000)
+  lastAutoRefresh = Date.now()
+  refreshTimer = window.setInterval(autoRefresh, AUTO_REFRESH_INTERVAL)
   document.addEventListener('visibilitychange', handleVisibilityChange)
 })
 
@@ -237,9 +257,9 @@ onUnmounted(() => {
         <button
           class="refresh-button"
           type="button"
-          title="每分钟自动刷新，点击立即刷新"
+          title="每 12 小时自动刷新，点击立即刷新"
           :disabled="listLoading"
-          @click="loadHeadlines(true)"
+          @click="refreshManually"
         >
           <span class="refresh-glyph">↻</span>
           {{ listLoading ? '加载中' : '刷新头条' }}
@@ -427,5 +447,13 @@ onUnmounted(() => {
         </div>
       </section>
     </main>
+
+    <div v-if="manualRefreshing" class="refresh-overlay" role="status" aria-live="polite">
+      <div class="refresh-card">
+        <span class="refresh-spinner" aria-hidden="true"></span>
+        <strong>正在刷新头条</strong>
+        <p>正在重新获取最新内容…</p>
+      </div>
+    </div>
   </div>
 </template>

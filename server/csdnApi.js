@@ -19,10 +19,11 @@ const http = axios.create({
   },
 })
 
-const CACHE_TTL = 5 * 60 * 1000
-const HOME_CACHE_TTL = 60 * 1000
-const ARTICLE_CACHE_TTL = 10 * 60 * 1000
-const COMMENT_CACHE_TTL = 10 * 60 * 1000
+const TWELVE_HOURS = 12 * 60 * 60 * 1000
+const CACHE_TTL = TWELVE_HOURS
+const HOME_CACHE_TTL = TWELVE_HOURS
+const ARTICLE_CACHE_TTL = TWELVE_HOURS
+const COMMENT_CACHE_TTL = TWELVE_HOURS
 const headlineCaches = new Map()
 const articleCache = new Map()
 const commentCache = new Map()
