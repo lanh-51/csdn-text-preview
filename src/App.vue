@@ -92,6 +92,24 @@ function scrollSources(direction) {
   track.scrollBy({ left: direction * step, behavior: 'smooth' })
 }
 
+function handleSourceWheel(event) {
+  const track = sourceTrack.value
+  if (!track || Math.abs(event.deltaY) <= Math.abs(event.deltaX)) return
+
+  const maxScroll = track.scrollWidth - track.clientWidth
+  if (maxScroll <= 0) return
+
+  const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? track.clientWidth : 1
+  const target = Math.max(0, Math.min(maxScroll, track.scrollLeft + event.deltaY * unit))
+  if (target === track.scrollLeft) return
+
+  event.preventDefault()
+  const previousBehavior = track.style.scrollBehavior
+  track.style.scrollBehavior = 'auto'
+  track.scrollLeft = target
+  track.style.scrollBehavior = previousBehavior
+}
+
 watch(sourceMenuOptions, () => nextTick(updateSourceScrollState))
 
 async function loadHeadlines(force = false) {
@@ -284,7 +302,7 @@ onUnmounted(() => {
         </div>
       </div>
       <div class="top-actions">
-        <div class="source-nav" role="group" aria-label="榜单切换">
+        <div class="source-nav" role="group" aria-label="榜单切换" @wheel="handleSourceWheel">
           <button
             class="source-arrow left"
             type="button"
@@ -482,6 +500,7 @@ onUnmounted(() => {
                   <div class="comment-main">
                     <div class="comment-head">
                       <strong>{{ comment.author }}</strong>
+                      <span v-if="comment.folded" class="comment-folded">折叠</span>
                       <span>{{ comment.time }}</span>
                       <span v-if="comment.region">{{ comment.region }}</span>
                     </div>

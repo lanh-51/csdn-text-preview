@@ -561,23 +561,12 @@ async function fetchArticle(rawUrl) {
     .find('script,style,noscript,img,picture,svg,iframe,video,audio,canvas,button,input')
     .remove()
 
-  const hasQuickSection = root
-    .find('h1,h2,h3,h4,h5,h6')
-    .toArray()
-    .some((element) => /速览/.test(cleanText($(element).text())))
   const quickTitles = new Set()
-  if (hasQuickSection) {
-    root.find('li').each((_, element) => {
-      const text = cleanText($(element).text())
-      if (text) quickTitles.add(text)
-    })
-  }
-
   const seenParagraphs = new Set()
   const emittedHeadings = new Set()
   const paragraphs = []
   let inQuickSection = false
-  root.find('p,h1,h2,h3,h4,h5,h6,blockquote,pre').each((_, element) => {
+  root.find('p,h1,h2,h3,h4,h5,h6,li,blockquote,pre').each((_, element) => {
     const tag = String(element.tagName || '').toLowerCase()
     const text = cleanText($(element).text())
     if (!text) return
@@ -585,6 +574,12 @@ async function fetchArticle(rawUrl) {
     if (/^h[1-6]$/.test(tag)) {
       inQuickSection = /速览/.test(text)
       paragraphs.push({ type: 'h', text })
+      return
+    }
+
+    if (inQuickSection && tag === 'li') {
+      quickTitles.add(text)
+      paragraphs.push({ type: 'p', text })
       return
     }
 
@@ -601,7 +596,7 @@ async function fetchArticle(rawUrl) {
 
     if (seenParagraphs.has(text)) return
     seenParagraphs.add(text)
-    paragraphs.push({ type: 'p', text })
+    paragraphs.push({ type: 'p', text: tag === 'li' ? `• ${text}` : text })
   })
 
   if (paragraphs.length === 0) {
@@ -639,11 +634,11 @@ async function fetchArticle(rawUrl) {
   }
 }
 
-function normalizeComment(item) {
+function normalizeComment(item, folded = false) {
   const info = item?.info || item || {}
   const sourceReplies = item?.sub || info.sub
   const replies = Array.isArray(sourceReplies)
-    ? sourceReplies.slice(0, 3).map((reply) => normalizeComment(reply))
+    ? sourceReplies.map((reply) => normalizeComment(reply))
     : []
   return {
     id: String(info.commentId || ''),
@@ -654,14 +649,15 @@ function normalizeComment(item) {
     region: cleanText(info.region || '').replace(/^IP[:：]\s*/, ''),
     replyTo: cleanText(info.parentNickName || info.parentUserName || ''),
     replies,
+    folded,
   }
 }
 
-async function fetchComments(articleId, page, size) {
+async function requestCommentList(articleId, page, size, fold) {
   const text = await getCsdnPage(
     `https://blog.csdn.net/phoenix/web/v1/comment/list/${articleId}`,
     {
-      params: { page, size, fold: 'unfold' },
+      params: { page, size, fold },
       headers: { Referer: 'https://blog.csdn.net/' },
     },
   )
@@ -669,12 +665,41 @@ async function fetchComments(articleId, page, size) {
   if (payload.code !== 200 || !payload.data) {
     throw new Error('评论接口暂时不可用')
   }
+  return payload.data
+}
+
+async function fetchComments(articleId, page, size) {
+  const data = await requestCommentList(articleId, page, size, 'unfold')
+
+  const foldedCount = Math.max(0, Number(data.foldCount || 0))
+  let foldedItems = []
+  if (page === 1 && foldedCount > 0) {
+    const foldedPageSize = Math.min(100, foldedCount)
+    for (let foldedPage = 1; foldedItems.length < foldedCount && foldedPage <= 10; foldedPage += 1) {
+      const foldedData = await requestCommentList(articleId, foldedPage, foldedPageSize, 'fold')
+      const batch = Array.isArray(foldedData.list) ? foldedData.list : []
+      if (!batch.length) break
+      foldedItems.push(...batch)
+    }
+  }
+
+  const foldedSet = new Set(foldedItems)
+  const seenIds = new Set()
+  const list = [...(Array.isArray(data.list) ? data.list : []), ...foldedItems]
+    .filter((item) => {
+      const id = String(item?.info?.commentId || item?.commentId || '')
+      if (!id || seenIds.has(id)) return false
+      seenIds.add(id)
+      return true
+    })
+    .map((item) => normalizeComment(item, foldedSet.has(item)))
+
   return {
-    total: Number(payload.data.count || 0),
-    pageCount: Number(payload.data.pageCount || 1),
+    total: Number(data.count || 0),
+    pageCount: Number(data.pageCount || 1),
     page,
     size,
-    list: (Array.isArray(payload.data.list) ? payload.data.list : []).map(normalizeComment),
+    list,
   }
 }
 

@@ -1,3 +1,4 @@
+// Local API helpers for the CSDN text preview.
 async function request(path) {
   let response
   try {
