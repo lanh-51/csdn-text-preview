@@ -561,12 +561,33 @@ async function fetchArticle(rawUrl) {
     .find('script,style,noscript,img,picture,svg,iframe,video,audio,canvas,button,input')
     .remove()
 
+  const paragraphSelector = 'p,h1,h2,h3,h4,h5,h6,li,blockquote,pre'
+  const paragraphNodes = root
+    .find(paragraphSelector)
+    .toArray()
+    .filter((element) => {
+      const tag = String(element.tagName || '').toLowerCase()
+      if (tag !== 'blockquote' && tag !== 'pre') return true
+      return $(element).find(paragraphSelector).length === 0
+    })
   const quickTitles = new Set()
+  let collectingQuickTitles = false
+  for (const element of paragraphNodes) {
+    const tag = String(element.tagName || '').toLowerCase()
+    const text = cleanText($(element).text())
+    if (!text) continue
+    if (/^h[1-6]$/.test(tag)) {
+      collectingQuickTitles = /速览/.test(text)
+      continue
+    }
+    if (collectingQuickTitles && tag === 'li') quickTitles.add(text)
+  }
+
   const seenParagraphs = new Set()
   const emittedHeadings = new Set()
   const paragraphs = []
   let inQuickSection = false
-  root.find('p,h1,h2,h3,h4,h5,h6,li,blockquote,pre').each((_, element) => {
+  paragraphNodes.forEach((element) => {
     const tag = String(element.tagName || '').toLowerCase()
     const text = cleanText($(element).text())
     if (!text) return
@@ -577,13 +598,9 @@ async function fetchArticle(rawUrl) {
       return
     }
 
-    if (inQuickSection && tag === 'li') {
-      quickTitles.add(text)
-      paragraphs.push({ type: 'p', text })
-      return
-    }
-
     if (inQuickSection && quickTitles.has(text)) {
+      if (seenParagraphs.has(text)) return
+      seenParagraphs.add(text)
       paragraphs.push({ type: 'p', text })
       return
     }
