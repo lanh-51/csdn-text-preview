@@ -413,6 +413,22 @@ a:hover {
   font-size: 12px;
 }
 
+.back-button {
+  flex: 0 0 auto;
+  padding: 6px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel-alt);
+  color: var(--text);
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.back-button:hover {
+  border-color: var(--accent);
+  color: var(--ink);
+}
+
 .search-box {
   display: flex;
   align-items: center;
@@ -562,6 +578,13 @@ a:hover {
   white-space: nowrap;
 }
 
+.headline-date {
+  flex: 0 0 auto;
+  color: var(--faint);
+  font-size: 10px;
+  white-space: nowrap;
+}
+
 .dot {
   color: var(--faint);
 }
@@ -572,6 +595,25 @@ a:hover {
   text-align: center;
   color: var(--muted);
   font-size: 12px;
+}
+
+.load-more {
+  display: flex;
+  justify-content: center;
+  padding: 4px 18px 14px;
+}
+
+.load-more button {
+  padding: 8px 16px;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: var(--panel-alt);
+  color: var(--text);
+  font-size: 12px;
+}
+
+.load-more button:hover:not(:disabled) {
+  border-color: var(--accent);
 }
 
 .detail-panel {
@@ -608,6 +650,18 @@ a:hover {
   gap: 7px;
   color: var(--muted);
   font-size: 12px;
+}
+
+.author-link {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--teal);
+  font-size: inherit;
+}
+
+.author-link:hover {
+  text-decoration: underline;
 }
 
 .content-area {
@@ -824,12 +878,25 @@ a:hover {
 
 .pagination {
   display: flex;
+  flex-wrap: nowrap;
   align-items: center;
-  justify-content: center;
+  justify-content: flex-start;
   gap: 14px;
+  width: max-content;
+  max-width: 100%;
+  margin-inline: auto;
   padding: 18px 0 4px;
+  overflow-x: auto;
+  scrollbar-color: #4c4f6b transparent;
+  scrollbar-width: thin;
   color: var(--muted);
   font-size: 12px;
+  white-space: nowrap;
+}
+
+.pagination > * {
+  flex: 0 0 auto;
+  white-space: nowrap;
 }
 
 .pagination button {

@@ -31,3 +31,13 @@ export function getComments(articleId, page = 1, size = 20) {
     `/api/comments?id=${encodeURIComponent(articleId)}&page=${page}&size=${size}`,
   )
 }
+
+export function getAuthorArticles(username, author = '', page = 1, size = 20, force = false) {
+  const params = new URLSearchParams()
+  params.set('username', username)
+  if (author) params.set('author', author)
+  params.set('page', String(page))
+  params.set('size', String(size))
+  if (force) params.set('force', '1')
+  return request(`/api/author-articles?${params.toString()}`)
+}

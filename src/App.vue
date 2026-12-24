@@ -1,6 +1,6 @@
 <script setup>
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
-import { getArticle, getComments, getHeadlines } from './api.js'
+import { getArticle, getAuthorArticles, getComments, getHeadlines } from './api.js'
 
 const sourceOptions = ref([])
 
@@ -12,6 +12,9 @@ const listError = ref('')
 const query = ref('')
 const activeId = ref('')
 const dataMode = ref('home')
+const authorView = ref(null)
+const authorLoading = ref(false)
+const AUTHOR_PAGE_SIZE = 20
 
 const article = ref(null)
 const articleLoading = ref(false)
@@ -26,6 +29,7 @@ const AUTO_REFRESH_INTERVAL = 12 * 60 * 60 * 1000
 
 let articleRequest = 0
 let commentsRequest = 0
+let authorRequest = 0
 let refreshTimer = null
 let lastAutoRefresh = 0
 
@@ -41,12 +45,22 @@ const activeHeadline = computed(
   () => headlines.value.find((item) => item.id === activeId.value) || null,
 )
 
+const authorUsername = computed(() => {
+  const item = activeHeadline.value
+  if (!item) return ''
+  const match = String(item.url || '').match(
+    /^https?:\/\/blog\.csdn\.net\/([A-Za-z0-9_.-]+)\/article\/details\/\d+/,
+  )
+  return match ? match[1] : ''
+})
+
 const sourceLabel = computed(() => {
   const source = sourceInfo.value?.source || ''
   if (source === 'home-live') return '首页实时'
   if (source === 'home-snapshot') return '首页快照'
   if (source === 'live') return '热榜实时'
   if (source === 'snapshot') return '热榜快照'
+  if (source === 'author') return `${authorView.value?.author || '作者'}文章`
   const option = sourceOptions.value.find((item) => item.mode === dataMode.value)
   if (option && source.endsWith('-live')) return `${option.label}实时`
   if (option && source.endsWith('-snapshot')) return `${option.label}快照`
@@ -56,6 +70,7 @@ const sourceLabel = computed(() => {
 const sourceClass = computed(() => {
   const source = sourceInfo.value?.source || ''
   if (source.startsWith('home')) return 'home'
+  if (source === 'author') return 'live'
   if (source === 'live' || source.endsWith('-live')) return 'live'
   if (source === 'snapshot' || source.endsWith('-snapshot')) return 'snapshot'
   return 'loading'
@@ -66,6 +81,23 @@ const periodText = computed(() => formatPeriod(sourceInfo.value?.period) || '最
 const noticeText = computed(() =>
   [sourceInfo.value?.sourceNotice, sourceInfo.value?.notice].filter(Boolean).join(' '),
 )
+
+const listCountLabel = computed(() => {
+  if (!authorView.value) return `共 ${headlines.value.length} 条`
+  const total = authorView.value.total
+  return total > headlines.value.length
+    ? `已加载 ${headlines.value.length} / ${total} 篇`
+    : `共 ${headlines.value.length} 篇`
+})
+
+const canLoadMore = computed(
+  () => !!authorView.value && authorView.value.page < authorView.value.pageCount,
+)
+
+const refreshLabel = computed(() => {
+  if (listLoading.value || authorLoading.value || manualRefreshing.value) return '加载中'
+  return authorView.value ? '刷新文章' : '刷新头条'
+})
 
 const sourceMenuOptions = computed(() => [
   { mode: 'home', label: '首页头条' },
@@ -113,6 +145,7 @@ function handleSourceWheel(event) {
 watch(sourceMenuOptions, () => nextTick(updateSourceScrollState))
 
 async function loadHeadlines(force = false) {
+  if (authorView.value) return
   if (force) {
     lastAutoRefresh = Date.now()
     resetHeadlineListScroll()
@@ -145,19 +178,111 @@ async function loadHeadlines(force = false) {
 }
 
 async function refreshManually() {
-  if (listLoading.value || manualRefreshing.value) return
+  if (listLoading.value || authorLoading.value || manualRefreshing.value) return
   manualRefreshing.value = true
   try {
-    await loadHeadlines(true)
+    if (authorView.value) await loadAuthorArticles(1, false, true)
+    else await loadHeadlines(true)
   } finally {
     manualRefreshing.value = false
   }
 }
 
+function cancelAuthorRequest() {
+  authorRequest += 1
+  authorLoading.value = false
+}
+
+function retryList() {
+  if (authorView.value) loadAuthorArticles(authorView.value.page, false, true)
+  else loadHeadlines(true)
+}
+
 async function switchMode(mode) {
-  if (mode === dataMode.value) return
+  if (!authorView.value && mode === dataMode.value) return
+  if (authorView.value) cancelAuthorRequest()
   dataMode.value = mode
+  authorView.value = null
   resetHeadlineListScroll()
+  activeId.value = ''
+  article.value = null
+  comments.value = null
+  await loadHeadlines()
+}
+
+async function openAuthorArticles() {
+  const username = authorUsername.value
+  if (!username || authorLoading.value) return
+  authorView.value = {
+    username,
+    author: String(activeHeadline.value?.author || '').trim() || username,
+    page: 1,
+    pageCount: 1,
+    total: 0,
+  }
+  query.value = ''
+  await loadAuthorArticles(1)
+}
+
+async function loadAuthorArticles(page, append = false, force = false) {
+  const view = authorView.value
+  if (!view) return
+  const current = ++authorRequest
+  authorLoading.value = true
+  listError.value = ''
+  try {
+    const payload = await getAuthorArticles(
+      view.username,
+      view.author,
+      page,
+      AUTHOR_PAGE_SIZE,
+      force,
+    )
+    if (current !== authorRequest || authorView.value !== view) return
+    const items = Array.isArray(payload.list) ? payload.list : []
+    if (append) {
+      const next = [...headlines.value]
+      const seen = new Set(next.map((item) => item.id))
+      for (const item of items) {
+        if (seen.has(item.id)) continue
+        seen.add(item.id)
+        next.push(item)
+      }
+      headlines.value = next
+    } else {
+      headlines.value = items
+      activeId.value = ''
+      article.value = null
+      comments.value = null
+      resetHeadlineListScroll()
+    }
+    authorView.value = {
+      ...view,
+      page,
+      pageCount: Number(payload.pageCount) || 1,
+      total: Number(payload.total) || 0,
+    }
+    sourceInfo.value = {
+      source: 'author',
+      period: '全部文章 · 按发布时间',
+      notice: '',
+    }
+    if (!headlines.value.some((item) => item.id === activeId.value)) {
+      activeId.value = headlines.value[0]?.id || ''
+    }
+    if (activeId.value) await selectHeadline(activeHeadline.value || headlines.value[0])
+  } catch (error) {
+    if (current === authorRequest) listError.value = error.message || '加载作者文章失败'
+  } finally {
+    if (current === authorRequest) authorLoading.value = false
+  }
+}
+
+async function exitAuthorView() {
+  if (!authorView.value) return
+  cancelAuthorRequest()
+  authorView.value = null
+  sourceInfo.value = null
   activeId.value = ''
   article.value = null
   comments.value = null
@@ -246,6 +371,12 @@ function formatViews(value) {
   if (/w$/i.test(text)) return text
   const number = Number(text)
   return Number.isFinite(number) ? number.toLocaleString('zh-CN') : text
+}
+
+function headlineDate(item) {
+  if (!item) return ''
+  if (item.id === activeId.value && article.value?.date) return article.value.date
+  return item.date || ''
 }
 
 function paragraphText(item) {
@@ -346,11 +477,11 @@ onUnmounted(() => {
           class="refresh-button"
           type="button"
           title="每 12 小时自动刷新，点击立即刷新"
-          :disabled="listLoading"
+          :disabled="listLoading || authorLoading || manualRefreshing"
           @click="refreshManually"
         >
           <span class="refresh-glyph">↻</span>
-          {{ listLoading ? '加载中' : '刷新头条' }}
+          {{ refreshLabel }}
         </button>
       </div>
     </header>
@@ -358,16 +489,24 @@ onUnmounted(() => {
     <div v-if="noticeText" class="notice-bar">{{ noticeText }}</div>
     <div v-if="listError" class="error-bar">
       {{ listError }}
-      <button type="button" @click="loadHeadlines(true)">重试</button>
+      <button type="button" @click="retryList">重试</button>
     </div>
 
     <main class="workspace">
       <section class="panel list-panel">
         <div class="panel-head">
           <div>
-            <h2>资讯头条</h2>
-            <p>{{ periodText }} · 共 {{ headlines.length }} 条</p>
+            <h2>{{ authorView ? `${authorView.author}的文章` : '资讯头条' }}</h2>
+            <p>{{ periodText }} · {{ listCountLabel }}</p>
           </div>
+          <button
+            v-if="authorView"
+            class="back-button"
+            type="button"
+            @click="exitAuthorView"
+          >
+            ← 返回榜单
+          </button>
         </div>
 
         <label class="search-box">
@@ -411,9 +550,13 @@ onUnmounted(() => {
                     <span class="dot">·</span>
                     <span>{{ item.column || '首页头条' }}</span>
                   </template>
+                  <template v-if="headlineDate(item)">
+                    <span class="dot">·</span>
+                    <span class="headline-date">{{ headlineDate(item) }}</span>
+                  </template>
                 </span>
                 <span class="headline-stats">
-                  <template v-if="item.heat">
+                  <template v-if="item.heat || item.column === '作者文章'">
                     评论 {{ item.comments || 0 }} · 浏览 {{ formatViews(item.views) }} · 赞 {{ item.likes || 0 }}
                   </template>
                   <template v-else>来自 www.csdn.net 首页</template>
@@ -423,7 +566,19 @@ onUnmounted(() => {
           </li>
         </ul>
 
-        <p v-if="!listLoading && !filteredHeadlines.length" class="empty-inline">没有匹配的头条</p>
+        <p v-if="!listLoading && !filteredHeadlines.length" class="empty-inline">
+          {{ authorView ? '没有匹配的文章' : '没有匹配的头条' }}
+        </p>
+
+        <div v-if="canLoadMore" class="load-more">
+          <button
+            type="button"
+            :disabled="authorLoading"
+            @click="loadAuthorArticles(authorView.page + 1, true)"
+          >
+            {{ authorLoading ? '加载中…' : '加载更多' }}
+          </button>
+        </div>
       </section>
 
       <section class="panel detail-panel">
@@ -433,7 +588,14 @@ onUnmounted(() => {
               <span class="author-dot large" :style="avatarStyle(activeHeadline.author)">
                 {{ initial(activeHeadline.author) }}
               </span>
-              <span>{{ activeHeadline.author }}</span>
+              <button
+                v-if="authorUsername"
+                class="author-link"
+                type="button"
+                :title="`查看 ${activeHeadline.author} 的全部文章`"
+                @click="openAuthorArticles"
+              >{{ activeHeadline.author }}</button>
+              <span v-else>{{ activeHeadline.author }}</span>
               <template v-if="activeHeadline.heat">
                 <span class="dot">·</span>
                 <span>热度 {{ activeHeadline.heat }}</span>

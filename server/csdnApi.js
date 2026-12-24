@@ -34,6 +34,7 @@ const LEGACY_LABEL_ALIASES = { 资讯: 'news' }
 const BROWSER_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36'
 const headlineCaches = new Map()
+const authorArticleCache = new Map()
 const articleCache = new Map()
 const commentCache = new Map()
 let challengeCookie = ''
@@ -282,6 +283,13 @@ function toDisplayNumber(value) {
   return value === undefined || value === null ? '' : String(value)
 }
 
+function normalizePublishTime(value) {
+  const text = cleanText(value)
+  const match = text.match(/^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2})/)
+  if (match) return `${match[1]} ${match[2]}`
+  return formatArticleDate(text)
+}
+
 function normalizeHeadline(raw, index) {
   const url = String(raw.articleDetailUrl || raw.url || '')
   const idFromUrl = (url.match(/\/article\/details\/(\d+)/) || [])[1]
@@ -339,6 +347,76 @@ function normalizeSilkroadHeadline(raw, index) {
     likes: toDisplayNumber(raw.digg),
     period: rawPeriod.replace(' ', '-').slice(0, 13),
   }
+}
+
+function normalizeAuthorArticle(raw, index, username, authorLabel) {
+  const rawUrl = cleanText(raw.url || '')
+  const idFromUrl = (rawUrl.match(/\/article\/details\/(\d+)/) || [])[1]
+  const articleId = String(raw.articleId || idFromUrl || '')
+  const rawPeriod = String(raw.formatTime || raw.postTime || '')
+  const canonicalUrl = articleId
+    ? `https://blog.csdn.net/${username}/article/details/${articleId}`
+    : rawUrl
+  return {
+    id: articleId || String(raw.id || ''),
+    articleId,
+    rank: index + 1,
+    title: cleanText(raw.title || '未命名文章'),
+    url: canonicalUrl,
+    author: cleanText(authorLabel || username || ''),
+    column: '作者文章',
+    heat: '',
+    comments: toDisplayNumber(raw.commentCount ?? raw.comments ?? '0'),
+    views: toDisplayNumber(raw.viewCount ?? raw.views),
+    likes: toDisplayNumber(raw.diggCount ?? raw.digg ?? raw.likes),
+    period: rawPeriod.replace(' ', '-').slice(0, 13),
+    date: normalizePublishTime(raw.postTime || ''),
+  }
+}
+
+async function fetchAuthorArticles(username, authorLabel, page, size) {
+  const text = await getCsdnPage(
+    'https://blog.csdn.net/community/home-api/v1/get-business-list',
+    {
+      params: {
+        page,
+        size,
+        businessType: 'blog',
+        orderby: '',
+        noMore: 'false',
+        year: '',
+        month: '',
+        username,
+      },
+      headers: {
+        Referer: `https://blog.csdn.net/${username}`,
+        Accept: 'application/json,text/plain,*/*',
+      },
+    },
+  )
+  const payload = parseJson(text)
+  if (payload.code !== 200 || !payload.data || !Array.isArray(payload.data.list)) {
+    throw new Error('作者文章接口暂时不可用')
+  }
+  const total = Math.max(0, Number(payload.data.total || 0))
+  return {
+    total,
+    pageCount: Math.max(1, Math.ceil(total / size)),
+    page,
+    size,
+    list: payload.data.list.map((raw, index) =>
+      normalizeAuthorArticle(raw, index, username, authorLabel),
+    ),
+  }
+}
+
+async function loadAuthorArticles(username, authorLabel, page, size, force = false) {
+  const key = `${username}:${page}:${size}`
+  const cached = authorArticleCache.get(key)
+  if (!force && cached && Date.now() - cached.at < CACHE_TTL) return cached.payload
+  const payload = await fetchAuthorArticles(username, authorLabel, page, size)
+  authorArticleCache.set(key, { at: Date.now(), payload })
+  return payload
 }
 
 async function fetchLiveHomeHeadlines() {
@@ -797,6 +875,20 @@ export function createCsdnMiddleware() {
 
       if (pathname === '/api/article') {
         sendJson(res, 200, await loadArticle(url.searchParams.get('url')))
+        return
+      }
+
+      if (pathname === '/api/author-articles') {
+        const username = String(url.searchParams.get('username') || '')
+        if (!/^[A-Za-z0-9_.-]{1,64}$/.test(username)) {
+          sendJson(res, 400, { error: '无效的作者用户名' })
+          return
+        }
+        const author = cleanText(url.searchParams.get('author') || '')
+        const page = Math.min(100, Math.max(1, Number(url.searchParams.get('page')) || 1))
+        const size = Math.min(100, Math.max(1, Number(url.searchParams.get('size')) || 20))
+        const force = url.searchParams.get('force') === '1'
+        sendJson(res, 200, await loadAuthorArticles(username, author, page, size, force))
         return
       }
 
