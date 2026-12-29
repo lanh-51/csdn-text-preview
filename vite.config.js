@@ -10,9 +10,11 @@ const noStoreHeaders = {
 
 const csdnApiPlugin = {
   name: 'csdn-text-api',
+  /** 开发模式：注册 CSDN 数据 API 中间件。 */
   configureServer(server) {
     server.middlewares.use(createCsdnMiddleware())
   },
+  /** 预览模式：注册同一个 CSDN 数据 API 中间件。 */
   configurePreviewServer(server) {
     server.middlewares.use(createCsdnMiddleware())
   },

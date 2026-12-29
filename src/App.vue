@@ -33,6 +33,7 @@ let authorRequest = 0
 let refreshTimer = null
 let lastAutoRefresh = 0
 
+/** 按关键词过滤头条列表（匹配标题或作者）。 */
 const filteredHeadlines = computed(() => {
   const keyword = query.value.trim().toLowerCase()
   if (!keyword) return headlines.value
@@ -41,10 +42,12 @@ const filteredHeadlines = computed(() => {
   )
 })
 
+/** 当前选中的头条条目，未找到时返回 null。 */
 const activeHeadline = computed(
   () => headlines.value.find((item) => item.id === activeId.value) || null,
 )
 
+/** 从当前头条原文链接中提取作者用户名，用于加载该作者的全部文章。 */
 const authorUsername = computed(() => {
   const item = activeHeadline.value
   if (!item) return ''
@@ -54,6 +57,7 @@ const authorUsername = computed(() => {
   return match ? match[1] : ''
 })
 
+/** 顶部来源徽标的文字，区分实时/快照/作者文章等状态。 */
 const sourceLabel = computed(() => {
   const source = sourceInfo.value?.source || ''
   if (source === 'home-live') return '首页实时'
@@ -67,6 +71,7 @@ const sourceLabel = computed(() => {
   return '连接中'
 })
 
+/** 顶部来源徽标的样式类（home/live/snapshot/loading）。 */
 const sourceClass = computed(() => {
   const source = sourceInfo.value?.source || ''
   if (source.startsWith('home')) return 'home'
@@ -76,12 +81,15 @@ const sourceClass = computed(() => {
   return 'loading'
 })
 
+/** 列表副标题中的时间周期文案。 */
 const periodText = computed(() => formatPeriod(sourceInfo.value?.period) || '最近更新')
 
+/** 拼接菜单提示与来源提示，用于顶部通知条展示。 */
 const noticeText = computed(() =>
   [sourceInfo.value?.sourceNotice, sourceInfo.value?.notice].filter(Boolean).join(' '),
 )
 
+/** 列表数量说明：普通模式显示总条数，作者模式显示已加载/总数。 */
 const listCountLabel = computed(() => {
   if (!authorView.value) return `共 ${headlines.value.length} 条`
   const total = authorView.value.total
@@ -90,15 +98,18 @@ const listCountLabel = computed(() => {
     : `共 ${headlines.value.length} 篇`
 })
 
+/** 作者模式下是否还有后续分页可加载。 */
 const canLoadMore = computed(
   () => !!authorView.value && authorView.value.page < authorView.value.pageCount,
 )
 
+/** 刷新按钮文案，加载中或作者模式下相应变化。 */
 const refreshLabel = computed(() => {
   if (listLoading.value || authorLoading.value || manualRefreshing.value) return '加载中'
   return authorView.value ? '刷新文章' : '刷新头条'
 })
 
+/** 顶部榜单切换菜单：固定首页头条、热榜，再拼上动态发现的来源。 */
 const sourceMenuOptions = computed(() => [
   { mode: 'home', label: '首页头条' },
   { mode: 'hot', label: '热榜' },
@@ -109,6 +120,7 @@ const sourceTrack = ref(null)
 const canScrollLeft = ref(false)
 const canScrollRight = ref(false)
 
+/** 更新榜单滚动条的左右可滚动状态，控制箭头按钮的禁用态。 */
 function updateSourceScrollState() {
   const track = sourceTrack.value
   if (!track) return
@@ -116,6 +128,7 @@ function updateSourceScrollState() {
   canScrollRight.value = track.scrollLeft + track.clientWidth < track.scrollWidth - 1
 }
 
+/** 按方向平滑滚动榜单菜单一个条目的宽度。 */
 function scrollSources(direction) {
   const track = sourceTrack.value
   if (!track) return
@@ -124,6 +137,7 @@ function scrollSources(direction) {
   track.scrollBy({ left: direction * step, behavior: 'smooth' })
 }
 
+/** 鼠标悬停榜单时，将纵向滚轮转为横向滚动。 */
 function handleSourceWheel(event) {
   const track = sourceTrack.value
   if (!track || Math.abs(event.deltaY) <= Math.abs(event.deltaX)) return
@@ -142,8 +156,10 @@ function handleSourceWheel(event) {
   track.style.scrollBehavior = previousBehavior
 }
 
+/** 菜单项变化后重新计算滚动箭头状态。 */
 watch(sourceMenuOptions, () => nextTick(updateSourceScrollState))
 
+/** 加载当前榜单的头条列表并联动选中首条；作者模式下不执行。 */
 async function loadHeadlines(force = false) {
   if (authorView.value) return
   if (force) {
@@ -177,6 +193,7 @@ async function loadHeadlines(force = false) {
   }
 }
 
+/** 手动刷新：作者模式刷新作者文章，否则强制刷新当前榜单（绕过缓存）。 */
 async function refreshManually() {
   if (listLoading.value || authorLoading.value || manualRefreshing.value) return
   manualRefreshing.value = true
@@ -188,16 +205,19 @@ async function refreshManually() {
   }
 }
 
+/** 递增作者请求序号并清除加载态，用于取消在途的作者文章请求。 */
 function cancelAuthorRequest() {
   authorRequest += 1
   authorLoading.value = false
 }
 
+/** 错误条的重试按钮：按当前模式重新加载列表。 */
 function retryList() {
   if (authorView.value) loadAuthorArticles(authorView.value.page, false, true)
   else loadHeadlines(true)
 }
 
+/** 切换顶部榜单，同时退出作者模式并清空正文与评论。 */
 async function switchMode(mode) {
   if (!authorView.value && mode === dataMode.value) return
   if (authorView.value) cancelAuthorRequest()
@@ -210,6 +230,7 @@ async function switchMode(mode) {
   await loadHeadlines()
 }
 
+/** 点击正文作者名后进入作者模式，加载该作者的全部文章。 */
 async function openAuthorArticles() {
   const username = authorUsername.value
   if (!username || authorLoading.value) return
@@ -224,6 +245,7 @@ async function openAuthorArticles() {
   await loadAuthorArticles(1)
 }
 
+/** 加载作者文章指定分页；append 为 true 时追加去重，否则替换列表并选中首条。 */
 async function loadAuthorArticles(page, append = false, force = false) {
   const view = authorView.value
   if (!view) return
@@ -278,6 +300,7 @@ async function loadAuthorArticles(page, append = false, force = false) {
   }
 }
 
+/** 退出作者模式，返回原榜单并重新加载头条。 */
 async function exitAuthorView() {
   if (!authorView.value) return
   cancelAuthorRequest()
@@ -289,6 +312,7 @@ async function exitAuthorView() {
   await loadHeadlines()
 }
 
+/** 切换文章后将页面与评论区滚动位置重置到顶部。 */
 function resetScroll() {
   nextTick(() => {
     window.scrollTo(0, 0)
@@ -296,12 +320,14 @@ function resetScroll() {
   })
 }
 
+/** 将左侧头条列表滚动位置重置到顶部。 */
 function resetHeadlineListScroll() {
   nextTick(() => {
     document.querySelector('.headline-list')?.scrollTo(0, 0)
   })
 }
 
+/** 选中某条头条，重置评论状态并并行加载正文与评论。 */
 async function selectHeadline(item) {
   if (!item || item.id === activeId.value && article.value) return
   activeId.value = item.id
@@ -312,6 +338,7 @@ async function selectHeadline(item) {
   await Promise.all([loadArticle(), loadComments(1)])
 }
 
+/** 加载当前头条的正文，使用请求序号避免旧响应覆盖新结果。 */
 async function loadArticle() {
   const item = activeHeadline.value
   if (!item) return
@@ -330,6 +357,7 @@ async function loadArticle() {
   }
 }
 
+/** 加载当前头条指定页的评论，使用请求序号避免竞态。 */
 async function loadComments(page = 1) {
   const item = activeHeadline.value
   if (!item) return
@@ -351,11 +379,13 @@ async function loadComments(page = 1) {
   }
 }
 
+/** 评论分页切换，忽略越界页码。 */
 function changePage(page) {
   if (page < 1 || page > (comments.value?.pageCount || 1)) return
   loadComments(page)
 }
 
+/** 将 YYYY-MM-DD(-HH) 周期格式化为中文日期文案。 */
 function formatPeriod(value) {
   const text = String(value || '').trim()
   const match = text.match(/^(\d{4})-(\d{2})-(\d{2})(?:-(\d{2}))?$/)
@@ -365,6 +395,7 @@ function formatPeriod(value) {
   return hour ? `${date} ${hour}:00` : date
 }
 
+/** 格式化浏览量，纯数字加千分位，带 w 的原样保留。 */
 function formatViews(value) {
   const text = String(value ?? '')
   if (!text) return '—'
@@ -373,20 +404,24 @@ function formatViews(value) {
   return Number.isFinite(number) ? number.toLocaleString('zh-CN') : text
 }
 
+/** 返回列表项显示的发布时间：选中项优先用正文日期，否则用条目自带 date。 */
 function headlineDate(item) {
   if (!item) return ''
   if (item.id === activeId.value && article.value?.date) return article.value.date
   return item.date || ''
 }
 
+/** 从正文段落对象或字符串中提取纯文本内容。 */
 function paragraphText(item) {
   return typeof item === 'string' ? item : item?.text || ''
 }
 
+/** 取作者名首字符并转大写，用作头像占位文字。 */
 function initial(name) {
   return Array.from(String(name || '').trim())[0]?.toUpperCase() || 'C'
 }
 
+/** 根据作者名哈希生成头像色相 CSS 变量。 */
 function avatarStyle(name) {
   let hash = 0
   for (const char of String(name || '')) {
@@ -395,6 +430,7 @@ function avatarStyle(name) {
   return { '--avatar-hue': String(hash % 360) }
 }
 
+/** 定时自动刷新：页面隐藏、加载中或未到间隔时跳过。 */
 function autoRefresh() {
   if (document.hidden || listLoading.value) return
   if (Date.now() - lastAutoRefresh < AUTO_REFRESH_INTERVAL) return
@@ -402,10 +438,12 @@ function autoRefresh() {
   loadHeadlines()
 }
 
+/** 页面重新变为可见时触发自动刷新检查。 */
 function handleVisibilityChange() {
   if (!document.hidden) autoRefresh()
 }
 
+/** 组件挂载：首次加载头条、启动定时刷新并注册事件监听。 */
 onMounted(() => {
   loadHeadlines()
   lastAutoRefresh = Date.now()
@@ -415,6 +453,7 @@ onMounted(() => {
   nextTick(updateSourceScrollState)
 })
 
+/** 组件卸载：清除定时器并移除事件监听。 */
 onUnmounted(() => {
   window.clearInterval(refreshTimer)
   document.removeEventListener('visibilitychange', handleVisibilityChange)

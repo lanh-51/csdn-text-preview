@@ -255,6 +255,7 @@ export const SNAPSHOT_HEADLINES = [
   },
 ]
 
+/** 返回内置热榜文字快照，补齐排名与周期字段（用于实时接口不可用时的降级展示）。 */
 export function getSnapshotHeadlines() {
   return SNAPSHOT_HEADLINES.map((item, index) => ({
     ...item,

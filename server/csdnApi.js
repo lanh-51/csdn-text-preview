@@ -43,6 +43,7 @@ let lastCsdnRequestAt = 0
 let homePageHtml = ''
 let sourceState = { at: 0, items: [], notice: '', updatedAt: '' }
 
+/** 合并多组 Set-Cookie 字符串，过滤属性字段并去重，返回可直接用于 Cookie 请求头的字符串。 */
 function collectCookiePairs(...values) {
   const cookies = new Map()
   for (const value of values) {
@@ -65,12 +66,14 @@ function collectCookiePairs(...values) {
   return [...cookies.values()].join('; ')
 }
 
+/** 获取并缓存 CSDN 首页 HTML；遇到 521 校验时求解 JS 挑战并重试，失败时保留上次成功内容。 */
 async function fetchHomePage(force = false) {
   if (homePageHtml && !force) return homePageHtml
   const headers = {
     Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
     'User-Agent': BROWSER_UA,
   }
+  /** 缓存首页 HTML，并从响应头提取 Cookie 供后续请求复用。 */
   const remember = (html, responseHeaders) => {
     homePageHtml = String(html || '')
     const values = responseHeaders?.['set-cookie'] || []
@@ -97,12 +100,14 @@ async function fetchHomePage(force = false) {
   return homePageHtml
 }
 
+/** 确保已拿到首页 Cookie，必要时触发首页抓取；force 为 true 时强制刷新。 */
 async function ensureHomeCookie(force = false) {
   if (homeCookie && !force) return homeCookie
   await fetchHomePage(force)
   return homeCookie
 }
 
+/** 解析 521 页面的 JS 挑战脚本，在沙箱中执行以生成校验 Cookie，失败返回空串。 */
 function solveChallenge(html, headers) {
   const script = (String(html || '').match(/<script[^>]*>([\s\S]*?)<\/script>/) || [])[1]
   const call = (script || '').match(/window\.onload\s*=\s*setTimeout\(\s*["'](\w+)\((\d+)\)["']/)
@@ -135,12 +140,14 @@ function solveChallenge(html, headers) {
   }
 }
 
+/** 请求节流：保证相邻两次 CSDN 请求的间隔不小于 CSDN_REQUEST_GAP。 */
 async function waitForCsdnRequestSlot() {
   const remaining = CSDN_REQUEST_GAP - (Date.now() - lastCsdnRequestAt)
   if (remaining > 0) await new Promise((resolve) => setTimeout(resolve, remaining))
   lastCsdnRequestAt = Date.now()
 }
 
+/** 统一的 CSDN 请求入口：带节流、Cookie 复用及 521 挑战自动重试（最多 4 次）。 */
 async function getCsdnPage(url, options = {}, attempt = 0) {
   await waitForCsdnRequestSlot()
   const headers = { ...(options.headers || {}) }
@@ -169,6 +176,7 @@ async function getCsdnPage(url, options = {}, attempt = 0) {
   throw new Error(`Request failed with status code ${response.status}`)
 }
 
+/** 以 JSON 形式返回 HTTP 响应，并设置 no-store 禁止缓存。 */
 function sendJson(res, status, payload) {
   if (res.headersSent) return
   res.statusCode = status
@@ -177,6 +185,7 @@ function sendJson(res, status, payload) {
   res.end(JSON.stringify(payload))
 }
 
+/** 去除 BOM 后解析 CSDN 返回的 JSON 文本，非 JSON 内容时抛错。 */
 function parseJson(text) {
   const raw = String(text || '').replace(/^\uFEFF/, '').trim()
   if (!raw || raw[0] !== '{' && raw[0] !== '[') {
@@ -185,6 +194,7 @@ function parseJson(text) {
   return JSON.parse(raw)
 }
 
+/** 清洗文本：去除 HTML 标签、Markdown 图片与控制字符，压缩空白。 */
 function cleanText(value) {
   return String(value ?? '')
     .replace(/<br\s*\/?>/gi, '\n')
@@ -196,6 +206,7 @@ function cleanText(value) {
     .trim()
 }
 
+/** 从首页 __INITIAL_STATE__ 解析顶部菜单，生成动态榜单来源配置列表。 */
 function parseHomeMenuSources(html) {
   const match = String(html || '').match(
     /window\.__INITIAL_STATE__\s*=\s*(\{[\s\S]*?\})\s*;\s*<\/script>/,
@@ -251,6 +262,7 @@ function parseHomeMenuSources(html) {
   return options
 }
 
+/** 获取并缓存动态榜单菜单；解析失败时回退旧菜单并附带提示信息。 */
 async function getHomeSources(force = false) {
   if (!force && sourceState.items.length && Date.now() - sourceState.at < SOURCE_CACHE_TTL) {
     return sourceState
@@ -267,6 +279,7 @@ async function getHomeSources(force = false) {
   return sourceState
 }
 
+/** 根据 source 参数匹配榜单配置（支持别名），未命中则回退首页头条。 */
 function resolveSourceConfig(requested, items) {
   const raw = String(requested || 'home')
   if (BASE_SOURCE_CONFIGS[raw]) return BASE_SOURCE_CONFIGS[raw]
@@ -279,10 +292,12 @@ function resolveSourceConfig(requested, items) {
   return match || BASE_SOURCE_CONFIGS.home
 }
 
+/** 将数值字段转为展示字符串，null/undefined 转为空串。 */
 function toDisplayNumber(value) {
   return value === undefined || value === null ? '' : String(value)
 }
 
+/** 统一发布时间为 YYYY-MM-DD HH:mm:ss 格式，与正文 article.date 保持一致。 */
 function normalizePublishTime(value) {
   const text = cleanText(value)
   const match = text.match(/^(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2}:\d{2})/)
@@ -290,6 +305,7 @@ function normalizePublishTime(value) {
   return formatArticleDate(text)
 }
 
+/** 归一化热榜原始条目为标准头条对象，并从链接中提取文章 ID。 */
 function normalizeHeadline(raw, index) {
   const url = String(raw.articleDetailUrl || raw.url || '')
   const idFromUrl = (url.match(/\/article\/details\/(\d+)/) || [])[1]
@@ -307,6 +323,7 @@ function normalizeHeadline(raw, index) {
   }
 }
 
+/** 归一化首页头条/栏目推荐流原始条目为标准对象。 */
 function normalizeHomeHeadline(raw, index) {
   const url = String(raw.url || '')
   const idFromUrl = (url.match(/\/article\/details\/(\d+)/) || [])[1]
@@ -328,6 +345,7 @@ function normalizeHomeHeadline(raw, index) {
   }
 }
 
+/** 归一化分类（silkroad）推荐流原始条目为标准对象。 */
 function normalizeSilkroadHeadline(raw, index) {
   const url = String(raw.url || '')
   const idFromUrl = (url.match(/\/article\/details\/(\d+)/) || [])[1]
@@ -349,6 +367,7 @@ function normalizeSilkroadHeadline(raw, index) {
   }
 }
 
+/** 归一化作者文章原始条目，链接统一为标准博客地址并补充发布时间 date。 */
 function normalizeAuthorArticle(raw, index, username, authorLabel) {
   const rawUrl = cleanText(raw.url || '')
   const idFromUrl = (rawUrl.match(/\/article\/details\/(\d+)/) || [])[1]
@@ -374,6 +393,7 @@ function normalizeAuthorArticle(raw, index, username, authorLabel) {
   }
 }
 
+/** 调用 CSDN 作者文章列表接口，获取指定分页文章及总数、总页数。 */
 async function fetchAuthorArticles(username, authorLabel, page, size) {
   const text = await getCsdnPage(
     'https://blog.csdn.net/community/home-api/v1/get-business-list',
@@ -410,6 +430,7 @@ async function fetchAuthorArticles(username, authorLabel, page, size) {
   }
 }
 
+/** 带缓存的作者文章加载，按 username:page:size 缓存，force 为 true 跳过缓存。 */
 async function loadAuthorArticles(username, authorLabel, page, size, force = false) {
   const key = `${username}:${page}:${size}`
   const cached = authorArticleCache.get(key)
@@ -419,6 +440,7 @@ async function loadAuthorArticles(username, authorLabel, page, size, force = fal
   return payload
 }
 
+/** 实时抓取 CSDN 首页头条列表并按 ID 去重。 */
 async function fetchLiveHomeHeadlines() {
   const response = await http.get('https://cms-api.csdn.net/v1/web_home/select_content', {
     params: { componentIds: 'www-info-list-new', channel: 0 },
@@ -448,6 +470,7 @@ async function fetchLiveHomeHeadlines() {
   }
 }
 
+/** 实时抓取 CSDN 热榜列表并归一化。 */
 async function fetchLiveHeadlines() {
   const response = await http.get('https://blog.csdn.net/phoenix/web/blog/hot-rank', {
     params: { page: 0, pageSize: 25 },
@@ -467,6 +490,7 @@ async function fetchLiveHeadlines() {
   }
 }
 
+/** 对归一化后的列表按 ID 去重并校验非空，空列表时抛错。 */
 function finalizeSelectorItems(list, normalizer, label) {
   const seen = new Set()
   const items = list.map(normalizer).filter((item) => {
@@ -478,6 +502,7 @@ function finalizeSelectorItems(list, normalizer, label) {
   return items
 }
 
+/** 按栏目/分类配置从 select_content 接口获取对应榜单；精选频道会重试至拿到有效数据。 */
 async function fetchSelectorHeadlines(config, mode) {
   const isTag = config.kind === 'tag'
   // 官网的 OpenClaw/DeepSeek 展示小 id 精选列表；资讯/MCP 和分类菜单展示完整推荐流。
@@ -488,6 +513,7 @@ async function fetchSelectorHeadlines(config, mode) {
     ? { componentIds: componentId, channel: config.channel, page: 1 }
     : { componentIds: componentId, cate1: config.cate1 }
 
+  /** 发起单次 select_content 请求并提取目标组件列表，refreshCookie 为 true 时刷新 Cookie。 */
   const request = async (refreshCookie = false) => {
     const cookie = await ensureHomeCookie(refreshCookie)
     const headers = { Referer: 'https://www.csdn.net/', 'User-Agent': BROWSER_UA }
@@ -506,10 +532,12 @@ async function fetchSelectorHeadlines(config, mode) {
     return list
   }
 
+  /** 判断条目是否为小 ID 的精选文章（用于 OpenClaw/DeepSeek 频道）。 */
   const isCuratedItem = (item) => {
     const id = Number(item?.id)
     return Number.isFinite(id) && id > 0 && id < 1000000
   }
+  /** 判断列表中是否至少包含一条精选文章。 */
   const hasCurated = (items) => items.some(isCuratedItem)
   let list = await request()
   if (preferCurated) {
@@ -534,6 +562,7 @@ async function fetchSelectorHeadlines(config, mode) {
   }
 }
 
+/** 返回热榜内置文字快照数据及降级提示。 */
 function getFallbackHeadlines() {
   return {
     source: 'snapshot',
@@ -545,6 +574,7 @@ function getFallbackHeadlines() {
   }
 }
 
+/** 返回首页/栏目内置文字快照数据及包含错误原因的降级提示。 */
 function getHomeFallbackHeadlines(error) {
   return {
     source: 'home-snapshot',
@@ -556,6 +586,7 @@ function getHomeFallbackHeadlines(error) {
   }
 }
 
+/** 将动态榜单菜单及其提示、更新时间附加到榜单响应中。 */
 function attachSources(payload, sources) {
   return {
     ...payload,
@@ -565,6 +596,7 @@ function attachSources(payload, sources) {
   }
 }
 
+/** 榜单统一入口：按来源读取缓存或实时抓取，异常时回退内置文字快照。 */
 async function getHeadlines(requested, force) {
   const sources = await getHomeSources(force)
   const config = resolveSourceConfig(requested, sources.items)
@@ -592,6 +624,7 @@ async function getHeadlines(requested, force) {
   return attachSources(payload, sources)
 }
 
+/** 校验原文链接是否为合法的 CSDN 博客文章地址，非法则抛错。 */
 function validateArticleUrl(rawUrl) {
   let parsed
   try {
@@ -609,6 +642,7 @@ function validateArticleUrl(rawUrl) {
   return parsed.toString()
 }
 
+/** 将日期按东八区格式化为 YYYY-MM-DD HH:mm:ss，无效日期返回空串。 */
 function formatArticleDate(value) {
   const date = new Date(String(value || ''))
   if (Number.isNaN(date.getTime())) return ''
@@ -624,6 +658,7 @@ function formatArticleDate(value) {
   }).format(date)
 }
 
+/** 抓取并解析 CSDN 文章正文：过滤图片与脚本、去重段落及速览标题，返回纯文字与元信息。 */
 async function fetchArticle(rawUrl) {
   const articleUrl = validateArticleUrl(rawUrl)
   const html = await getCsdnPage(articleUrl, {
@@ -729,6 +764,7 @@ async function fetchArticle(rawUrl) {
   }
 }
 
+/** 归一化单条评论并递归处理子回复，folded 标记是否为折叠评论。 */
 function normalizeComment(item, folded = false) {
   const info = item?.info || item || {}
   const sourceReplies = item?.sub || info.sub
@@ -748,6 +784,7 @@ function normalizeComment(item, folded = false) {
   }
 }
 
+/** 请求 CSDN 评论列表接口，fold 为 unfold/fold 控制展开或折叠评论。 */
 async function requestCommentList(articleId, page, size, fold) {
   const text = await getCsdnPage(
     `https://blog.csdn.net/phoenix/web/v1/comment/list/${articleId}`,
@@ -763,6 +800,7 @@ async function requestCommentList(articleId, page, size, fold) {
   return payload.data
 }
 
+/** 获取展开评论并在首页合并折叠评论，去重归一化后返回分页结果。 */
 async function fetchComments(articleId, page, size) {
   const data = await requestCommentList(articleId, page, size, 'unfold')
 
@@ -798,6 +836,7 @@ async function fetchComments(articleId, page, size) {
   }
 }
 
+/** 从文章链接中提取数字文章 ID，解析失败返回空串。 */
 function getArticleIdFromUrl(rawUrl) {
   try {
     const parsed = new URL(String(rawUrl || ''))
@@ -807,6 +846,7 @@ function getArticleIdFromUrl(rawUrl) {
   }
 }
 
+/** 带缓存的正文加载，实时抓取失败时回退内置正文快照。 */
 async function loadArticle(rawUrl) {
   const articleId = getArticleIdFromUrl(rawUrl)
   const cached = articleCache.get(rawUrl)
@@ -826,6 +866,7 @@ async function loadArticle(rawUrl) {
   }
 }
 
+/** 带缓存的评论加载，实时抓取失败时回退内置评论快照。 */
 async function loadComments(articleId, page, size) {
   const key = `${articleId}:${page}:${size}`
   const cached = commentCache.get(key)
@@ -852,7 +893,9 @@ async function loadComments(articleId, page, size) {
   }
 }
 
+/** 创建 Vite 中间件工厂，将 /api/* 请求分发到对应处理逻辑。 */
 export function createCsdnMiddleware() {
+  /** 实际的 HTTP 请求分发中间件：校验方法、路由各 API 并统一处理异常。 */
   return async function csdnMiddleware(req, res, next) {
     const url = new URL(req.url || '/', 'http://localhost')
     const pathname = url.pathname.replace(/\/+$/, '') || '/'
