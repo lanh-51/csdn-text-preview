@@ -679,6 +679,7 @@ a:hover {
   top: 88px;
   flex: 1;
   height: calc(100vh - 104px);
+  overflow-x: hidden;
   overflow-y: auto;
   border-left: 1px solid var(--line);
   padding: 14px 12px 20px;
@@ -880,27 +881,24 @@ a:hover {
   display: flex;
   flex-wrap: nowrap;
   align-items: center;
-  justify-content: flex-start;
-  gap: 14px;
-  width: max-content;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
   max-width: 100%;
   margin-inline: auto;
   padding: 18px 0 4px;
-  overflow-x: auto;
-  scrollbar-color: #4c4f6b transparent;
-  scrollbar-width: thin;
   color: var(--muted);
   font-size: 12px;
   white-space: nowrap;
 }
 
 .pagination > * {
-  flex: 0 0 auto;
+  flex: 0 1 auto;
   white-space: nowrap;
 }
 
 .pagination button {
-  padding: 6px 12px;
+  padding: 6px 7px;
   border: 1px solid var(--line);
   border-radius: 8px;
   background: var(--panel-alt);

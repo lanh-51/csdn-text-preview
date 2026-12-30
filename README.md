@@ -21,8 +21,8 @@ npm run preview
 ## 数据来源
 
 - 头条列表默认实时读取 `https://www.csdn.net/` 首页资讯接口；顶部横向菜单可直接切换“首页头条”“热榜”以及动态榜单，默认显示 6 项，左右箭头可滑动查看更多。榜单选项由服务端实时解析首页菜单数据生成，不再在代码中维护固定列表。
-- 菜单解析遵循首页脚本规则：取 `www-nav-tab`，再把 `www-list-channe` 插入第 2 位；数值型 `description` 映射为 `www-selected-article-tag&channel=<n>`，`cate1=<slug>` 映射为 `silkroad-pre-home-list&cate1=<slug>`。带外链的菜单项和“全部”会自动跳过，两类接口均需要先访问首页获取 Cookie。官网中 OpenClaw/DeepSeek 展示带小 `id` 的精选列表，资讯/MCP 和分类菜单展示完整推荐流；项目按相同口径取值，前两个频道遇到推荐占位列表时会重试到精选数据，其余菜单保留接口原始返回。
-- 动态菜单随头条接口一起返回并缓存 12 小时；每个菜单对应的文章列表同样按来源缓存 12 小时，避免同一页面来回切换时推荐流不断变化。点击“刷新头条”会强制重新读取首页、菜单和当前榜单；首页头条和热榜也保留 12 小时缓存。
+- 菜单解析兼容首页旧版 `window.__INITIAL_STATE__` 与新版 Next.js flight 载荷中的 `www-nav-tab`，并由官网频道接口 `blog/phoenix/api/v1/channel/list-channel` 补充 OpenClaw/DeepSeek/MCP 等动态频道，插入第 2 位；数值型 `description` 映射为频道 `channel=<n>`，`cate1=<slug>` 映射为分类 `cate1=<slug>`。带外链的菜单项和“全部”会自动跳过。
+- 动态来源与官网取值方式完全一致：频道文章走签名网关 `https://web-api.csdn.net/blog/phoenix/api/v1/channel/list-recommend`（按 `x-ca-key`/`x-ca-nonce`/`x-ca-timestamp`/HMAC-SHA256 签名），分类文章走 `https://web-api.csdn.net/silkroad-api/api/v2/assemble/list/channel/pc_feed_blog`。两者均为推荐流，不按发表时间排序，每次切换可能得到不同文章；项目不对动态榜单做长缓存，以与官网一致。菜单选项缓存 12 小时，点击“刷新头条”会强制重新读取首页、菜单和当前榜单；首页头条和热榜仍保留 12 小时缓存。
 - 首页数据来自 `https://cms-api.csdn.net/v1/web_home/select_content`（组件 `www-info-list-new`），服务端缓存 12 小时，页面每 12 小时自动刷新；点击“刷新头条”可强制获取最新数据。若接口不可用，自动回退到内置文字快照并在页面提示。
 - 热榜数据来自 `https://blog.csdn.net/phoenix/web/blog/hot-rank`，服务端缓存 12 小时；若 CSDN 限制实时请求，自动回退到内置文字快照。
 - 首页条目均可解析到 CSDN 文章 ID，可尝试查看正文和评论；若接口变更导致无法解析，界面会明确提示。

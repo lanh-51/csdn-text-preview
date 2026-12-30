@@ -1,5 +1,6 @@
 import axios from 'axios'
 import * as cheerio from 'cheerio'
+import crypto from 'node:crypto'
 import vm from 'node:vm'
 import { getSnapshotHeadlines } from '../src/data/headlines.js'
 import { getHomeHeadlines, HOME_PERIOD, HOME_SOURCE_URL } from '../src/data/homeHeadlines.js'
@@ -33,6 +34,12 @@ const BASE_SOURCE_CONFIGS = {
 const LEGACY_LABEL_ALIASES = { 资讯: 'news' }
 const BROWSER_UA =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/142.0.0.0 Safari/537.36'
+// 官网首页前端用于调用 web-api.csdn.net 网关的签名凭据与签名头规则。
+const OFFICIAL_APP_KEY = '171297556'
+const OFFICIAL_APP_SECRET = '22J7rekNpVBUxYEFFIF6s0yyGcbldCWJ'
+const OFFICIAL_ACCEPT = 'application/json, text/plain, */*'
+const OFFICIAL_SIGNED_HEADERS = ['x-ca-key', 'x-ca-nonce', 'x-ca-timestamp']
+const OFFICIAL_GATEWAY = 'https://web-api.csdn.net/'
 const headlineCaches = new Map()
 const authorArticleCache = new Map()
 const articleCache = new Map()
@@ -194,6 +201,71 @@ function parseJson(text) {
   return JSON.parse(raw)
 }
 
+/**
+ * 按官网前端网关规则为 GET 请求生成 x-ca 签名头：
+ * 签名串为 METHOD/Accept/Content-MD5/Content-Type/签名头/规范化路径与参数，
+ * 再以 appSecret 做 HMAC-SHA256 并 Base64 编码。
+ */
+function buildOfficialSignedHeaders(fullUrl) {
+  const parsed = new URL(fullUrl)
+  const caHeaders = {
+    'x-ca-key': OFFICIAL_APP_KEY,
+    'x-ca-nonce': crypto.randomUUID(),
+    'x-ca-timestamp': String(Date.now()),
+  }
+  const query = Object.create(null)
+  for (const [, rawKey, rawValue] of parsed.search.matchAll(/[?&]([^=&#]+)=([^&#]*)/g)) {
+    if (rawValue === undefined) continue
+    const key = decodeURIComponent(rawKey)
+    const value = decodeURIComponent(rawValue.split('=')[0])
+    query[key] = query[key] ? [].concat(query[key], value) : value
+  }
+  const canonicalQuery = Object.keys(query)
+    .sort()
+    .map((key) => (query[key] === '' ? key : `${key}=${query[key]}`))
+    .join('&')
+  const canonical =
+    `GET\n${OFFICIAL_ACCEPT}\n\n\n\n` +
+    OFFICIAL_SIGNED_HEADERS.map((key) => `${key}:${caHeaders[key]}\n`).join('') +
+    parsed.pathname +
+    (canonicalQuery ? `?${canonicalQuery}` : '')
+  const signature = crypto
+    .createHmac('sha256', Buffer.from(OFFICIAL_APP_SECRET, 'utf8'))
+    .update(Buffer.from(canonical, 'utf8'))
+    .digest('base64')
+  return {
+    Accept: OFFICIAL_ACCEPT,
+    'User-Agent': BROWSER_UA,
+    Referer: 'https://www.csdn.net/',
+    ...caHeaders,
+    'x-ca-signature': signature,
+    'x-ca-signature-headers': OFFICIAL_SIGNED_HEADERS.join(','),
+  }
+}
+
+/** 调用官网签名网关 GET 接口，解析 JSON 并在安全校验或失败时重试。 */
+async function getOfficialApi(path, params = {}, attempt = 0) {
+  await waitForCsdnRequestSlot()
+  const url = new URL(path, OFFICIAL_GATEWAY)
+  for (const [key, value] of Object.entries(params)) {
+    if (value !== undefined && value !== null && value !== '') url.searchParams.set(key, String(value))
+  }
+  const response = await http.get(url.href, {
+    headers: buildOfficialSignedHeaders(url.href),
+    validateStatus: () => true,
+  })
+  const text = String(response.data || '')
+  if (response.status === 200 && /^[\s\S]*?[{[]/.test(text)) {
+    try {
+      return parseJson(text)
+    } catch {
+      // 响应非 JSON 时按失败重试处理
+    }
+  }
+  if (attempt < 3) return getOfficialApi(path, params, attempt + 1)
+  throw new Error(`官网接口请求失败（${response.status}）`)
+}
+
 /** 清洗文本：去除 HTML 标签、Markdown 图片与控制字符，压缩空白。 */
 function cleanText(value) {
   return String(value ?? '')
@@ -206,23 +278,65 @@ function cleanText(value) {
     .trim()
 }
 
-/** 从首页 __INITIAL_STATE__ 解析顶部菜单，生成动态榜单来源配置列表。 */
+/** 从 Next.js flight 载荷中按分组名提取 items 数组，兼容转义 JSON 字符串。 */
+function extractFlightGroupItems(html, groupName) {
+  const source = String(html || '')
+  const marker = `\\"${groupName}\\":{\\"items\\":[`
+  const start = source.indexOf(marker)
+  if (start < 0) return null
+  const bodyStart = start + marker.length
+  let depth = 1
+  let escaped = false
+  let end = -1
+  for (let index = bodyStart; index < source.length; index += 1) {
+    const char = source[index]
+    if (escaped) {
+      escaped = false
+      continue
+    }
+    if (char === '\\') {
+      escaped = true
+      continue
+    }
+    if (char === '[') depth += 1
+    else if (char === ']') {
+      depth -= 1
+      if (depth === 0) {
+        end = index
+        break
+      }
+    }
+  }
+  if (end < 0) return null
+  try {
+    return JSON.parse(`[${source.slice(bodyStart, end).replace(/\\(.)/g, '$1')}]`)
+  } catch {
+    return null
+  }
+}
+
+/** 从首页 __INITIAL_STATE__ 或新版 Next.js flight 载荷读取顶部菜单与频道配置。 */
 function parseHomeMenuSources(html) {
-  const match = String(html || '').match(
+  const source = String(html || '')
+  const legacy = source.match(
     /window\.__INITIAL_STATE__\s*=\s*(\{[\s\S]*?\})\s*;\s*<\/script>/,
   )
-  if (!match) throw new Error('首页初始数据未找到')
-
-  let state
-  try {
-    state = JSON.parse(match[1])
-  } catch {
-    throw new Error('首页初始数据解析失败')
+  let tabs = []
+  let channels = []
+  if (legacy) {
+    let state
+    try {
+      state = JSON.parse(legacy[1])
+    } catch {
+      throw new Error('首页初始数据解析失败')
+    }
+    const data = state?.pageData?.data || {}
+    tabs = Array.isArray(data['www-nav-tab']) ? data['www-nav-tab'] : []
+    channels = Array.isArray(data['www-list-channe']) ? data['www-list-channe'] : []
+  } else {
+    tabs = extractFlightGroupItems(source, 'www-nav-tab') || []
+    channels = extractFlightGroupItems(source, 'www-list-channe') || []
   }
-
-  const data = state?.pageData?.data || {}
-  const tabs = Array.isArray(data['www-nav-tab']) ? data['www-nav-tab'] : []
-  const channels = Array.isArray(data['www-list-channe']) ? data['www-list-channe'] : []
   if (!tabs.length) throw new Error('首页菜单数据为空')
 
   const menu = [...tabs]
@@ -262,6 +376,18 @@ function parseHomeMenuSources(html) {
   return options
 }
 
+/** 调用官网频道菜单接口，获取 OpenClaw/DeepSeek/MCP 等动态频道及其 channel 编号。 */
+async function fetchOfficialDynamicChannels() {
+  const payload = await getOfficialApi('blog/phoenix/api/v1/channel/list-channel')
+  if (payload.code !== 200 || !Array.isArray(payload.data)) return []
+  return payload.data
+    .map((item) => ({
+      title: cleanText(item?.title),
+      description: String(item?.description ?? '').trim(),
+    }))
+    .filter((item) => item.title && /^\d+$/.test(item.description))
+}
+
 /** 获取并缓存动态榜单菜单；解析失败时回退旧菜单并附带提示信息。 */
 async function getHomeSources(force = false) {
   if (!force && sourceState.items.length && Date.now() - sourceState.at < SOURCE_CACHE_TTL) {
@@ -274,6 +400,28 @@ async function getHomeSources(force = false) {
     items = parseHomeMenuSources(html)
   } catch (error) {
     notice = `首页菜单暂时无法解析（${error.message}），当前仅显示首页头条和热榜。`
+  }
+  // 官网动态频道（OpenClaw/DeepSeek/MCP）由独立频道接口提供，与首页菜单合并。
+  try {
+    const channels = await fetchOfficialDynamicChannels()
+    if (channels.length && items.length) {
+      const dynamic = channels
+        .map((item) => ({
+          kind: 'tag',
+          mode: `tag-${item.description}`,
+          channel: Number(item.description),
+          label: item.title,
+          aliases: [
+            `tag-${item.description}`,
+            item.title.toLowerCase().replace(/[^a-z0-9]/g, ''),
+          ].filter(Boolean),
+        }))
+        .filter((item) => !items.some((existing) => existing.mode === item.mode))
+      const insertAt = Math.min(2, items.length)
+      items = [...items.slice(0, insertAt), ...dynamic, ...items.slice(insertAt)]
+    }
+  } catch {
+    // 动态频道接口不可用时保留首页菜单中已解析的频道
   }
   sourceState = { at: Date.now(), items, notice, updatedAt: new Date().toISOString() }
   return sourceState
@@ -342,6 +490,7 @@ function normalizeHomeHeadline(raw, index) {
     views: toDisplayNumber(raw.viewCount ?? raw.views),
     likes: toDisplayNumber(raw.diggCount ?? raw.likes),
     period: rawPeriod.replace(' ', '-').slice(0, 13),
+    date: normalizePublishTime(rawPeriod),
   }
 }
 
@@ -364,6 +513,7 @@ function normalizeSilkroadHeadline(raw, index) {
     views: toDisplayNumber(raw.views),
     likes: toDisplayNumber(raw.digg),
     period: rawPeriod.replace(' ', '-').slice(0, 13),
+    date: normalizePublishTime(rawPeriod),
   }
 }
 
@@ -502,51 +652,23 @@ function finalizeSelectorItems(list, normalizer, label) {
   return items
 }
 
-/** 按栏目/分类配置从 select_content 接口获取对应榜单；精选频道会重试至拿到有效数据。 */
+/**
+ * 按官网真实取值方式获取栏目/分类文章：
+ * 频道走签名网关 list-recommend（每次返回不同的推荐流），分类走 pc_feed_blog 推荐流。
+ */
 async function fetchSelectorHeadlines(config, mode) {
   const isTag = config.kind === 'tag'
-  // 官网的 OpenClaw/DeepSeek 展示小 id 精选列表；资讯/MCP 和分类菜单展示完整推荐流。
-  // 前两个频道偶尔先返回 id 为空的推荐占位列表，需重试到精选数据再展示。
-  const preferCurated = isTag && [3, 7].includes(Number(config.channel))
-  const componentId = isTag ? 'www-selected-article-tag' : 'silkroad-pre-home-list'
+  const path = isTag
+    ? 'blog/phoenix/api/v1/channel/list-recommend'
+    : 'silkroad-api/api/v2/assemble/list/channel/pc_feed_blog'
   const params = isTag
-    ? { componentIds: componentId, channel: config.channel, page: 1 }
-    : { componentIds: componentId, cate1: config.cate1 }
-
-  /** 发起单次 select_content 请求并提取目标组件列表，refreshCookie 为 true 时刷新 Cookie。 */
-  const request = async (refreshCookie = false) => {
-    const cookie = await ensureHomeCookie(refreshCookie)
-    const headers = { Referer: 'https://www.csdn.net/', 'User-Agent': BROWSER_UA }
-    if (cookie) headers.Cookie = cookie
-    const response = await http.get('https://cms-api.csdn.net/v1/web_home/select_content', {
-      params,
-      headers,
-    })
-    const payload = parseJson(response.data)
-    const list = isTag
-      ? payload?.data?.[componentId]?.info?.list
-      : payload?.data?.[componentId]?.info
-    if (payload.code !== 200 || !Array.isArray(list)) {
-      throw new Error(isTag ? 'CSDN 栏目数据为空' : 'CSDN 分类数据为空')
-    }
-    return list
+    ? { channel: config.channel, page: 1 }
+    : { cate1: config.cate1 }
+  const payload = await getOfficialApi(path, params)
+  const list = isTag ? payload?.data?.list : payload?.data
+  if (payload.code !== 200 || !Array.isArray(list)) {
+    throw new Error(isTag ? 'CSDN 栏目数据为空' : 'CSDN 分类数据为空')
   }
-
-  /** 判断条目是否为小 ID 的精选文章（用于 OpenClaw/DeepSeek 频道）。 */
-  const isCuratedItem = (item) => {
-    const id = Number(item?.id)
-    return Number.isFinite(id) && id > 0 && id < 1000000
-  }
-  /** 判断列表中是否至少包含一条精选文章。 */
-  const hasCurated = (items) => items.some(isCuratedItem)
-  let list = await request()
-  if (preferCurated) {
-    for (let attempt = 0; attempt < 10 && !hasCurated(list); attempt += 1) {
-      list = await request()
-    }
-  }
-  if (list.length === 0) list = await request(true)
-  if (preferCurated && hasCurated(list)) list = list.filter(isCuratedItem)
   const items = finalizeSelectorItems(
     isTag ? list : list.map((item) => item?.extend || item),
     isTag ? normalizeHomeHeadline : normalizeSilkroadHeadline,
@@ -601,9 +723,11 @@ async function getHeadlines(requested, force) {
   const sources = await getHomeSources(force)
   const config = resolveSourceConfig(requested, sources.items)
   const key = config.mode
+  // 官网栏目与分类为推荐流，每次切换都可能得到不同文章；仅首页头条和热榜走缓存。
+  const isDynamic = config.kind === 'tag' || config.kind === 'cate'
   const ttl = key === 'home' ? HOME_CACHE_TTL : CACHE_TTL
   const cached = headlineCaches.get(key)
-  if (!force && cached && Date.now() - cached.at < ttl) {
+  if (!force && !isDynamic && cached && Date.now() - cached.at < ttl) {
     return attachSources(cached.payload, sources)
   }
 
